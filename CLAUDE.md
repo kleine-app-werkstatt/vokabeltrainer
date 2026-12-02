@@ -47,4 +47,7 @@ Antworten an den Nutzer auf Deutsch, kurz und Schritt für Schritt.
   werden verworfen. Versuch „Linienstücke zusammenführen/parallel ergänzen“ brachte nichts → wieder entfernt.
 - Messstand (Simulator, „✓“-Zeilen, lokale Testfotos): EN-Foto 1 20/20, EN-Foto 2 29/29, Testseiten 24/24;
   FR (Découvertes-Layout) S.200 25, S.201 16, S.202 15, S.203 8 (sehr schräg fotografiert), S.204 22.
+- Fotoprüfung vor dem Lesen (`photoIssues`): Schärfe (Laplace-Varianz auf 1000 px) < 200, Helligkeit < 80 / Kontrast < 18,
+  Linien-Schräge > 5 % oder Spreizung > 8 % → Warnbildschirm mit „Neues Foto“/„Trotzdem lesen“. Nachkontrolle: < 60 %
+  vollständige Zeilen → Hinweis auf der Prüfseite. Grenzwerte an echten Fotos + künstlich verwackelten/dunklen Varianten kalibriert.
 - Reines HTML/CSS/JS ohne Build. Texterkennung tesseract.js (vendor/, Apache-2.0), Schrift Nunito (fonts/, OFL).

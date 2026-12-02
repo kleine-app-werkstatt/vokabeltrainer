@@ -17,7 +17,7 @@ const IMPRINT = null;
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '02.12.2026 d'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '02.12.2026 e'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -1314,6 +1314,69 @@ async function readTableRows(canvas, tbl, worker, isCancelled) {
   return tableRows({ blocks: [{ paragraphs: [{ lines: [{ words }] }] }] }, tbl) || [];
 }
 
+/* ---------- Fotoprüfung ---------- */
+// Grenzwerte aus Tests mit echten Buchfotos: Schärfe < 200 (Laplace-Varianz, 1000 px) → deutlich weniger erkannt;
+// Helligkeit < 80 oder Kontrast < 18 → zu dunkel; Linien-Schräge > 5 % oder Verzerrung (Spreizung) > 8 % → zu schief.
+async function photoIssues(file, crop, tbl) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const { sx, sy, sw, sh } = cropRect(img, crop);
+    const issues = [];
+    if (Math.max(sw, sh) < 900) issues.push('small');
+    const sc = Math.min(1, 1000 / Math.max(sw, sh));
+    const k = document.createElement('canvas');
+    k.width = Math.max(1, Math.round(sw * sc)); k.height = Math.max(1, Math.round(sh * sc));
+    k.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, k.width, k.height);
+    const W = k.width, H = k.height, d = k.getContext('2d').getImageData(0, 0, W, H).data;
+    const v = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) v[i] = Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
+    let s1 = 0, s2 = 0, b1 = 0, b2 = 0, n = 0;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x, lap = 4 * v[i] - v[i - 1] - v[i + 1] - v[i - W] - v[i + W];
+      s1 += lap; s2 += lap * lap; b1 += v[i]; b2 += v[i] * v[i]; n++;
+    }
+    const sharp = s2 / n - (s1 / n) ** 2, mean = b1 / n, contrast = Math.sqrt(Math.max(0, b2 / n - mean * mean));
+    const dark = mean < 80 || contrast < 18;
+    if (dark) issues.push('dark');
+    else if (sharp < 200) issues.push('blur'); // bei Dunkelheit sinkt die gemessene Schärfe ohnehin – dann nur „zu dunkel“
+    if (tbl && tbl.lines) {
+      const slopes = tbl.lines.filter((l) => l.x1 - l.x0 > tbl.W * 0.5).map((l) => (l.yAt.at(-1) - l.yAt[0]) / tbl.W);
+      if (slopes.length >= 3) {
+        const maxS = Math.max(...slopes.map(Math.abs)), spread = Math.max(...slopes) - Math.min(...slopes);
+        if (maxS > 0.05 || spread > 0.08) issues.push('skew');
+      }
+    }
+    return issues;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+const PHOTO_TIPS_TEXT = {
+  blur: ['📷 Das Foto ist unscharf oder verwackelt.', 'Handy ruhig halten und kurz warten, bis das Bild scharf ist. Tippe zum Scharfstellen auf die Seite.'],
+  dark: ['🌙 Das Foto ist zu dunkel.', 'Mehr Licht – zum Beispiel ans Fenster oder unter eine Lampe. Nicht im eigenen Schatten fotografieren.'],
+  skew: ['📐 Die Seite ist zu schief fotografiert.', 'Handy genau parallel über die Seite halten, nicht schräg. Buch flach drücken und nur eine Seite aufs Foto.'],
+  small: ['🔍 Das Foto ist zu klein.', 'Näher rangehen, sodass die Vokabeln das ganze Bild füllen.'],
+};
+function showPhotoWarning(ch, issues) {
+  const st = state;
+  app.innerHTML = `
+    <div class="topbar"><button class="iconbtn" id="back">‹</button><h1>Foto prüfen</h1></div>
+    <div class="card">
+      <div class="center" style="font-size:46px">⚠️</div>
+      <h3 class="center" style="margin:6px 0 14px">Mit diesem Foto klappt das Lesen wahrscheinlich nicht gut</h3>
+      ${issues.map((k) => `<div class="banner yellow" style="margin-top:10px"><div class="grow small"><strong>${PHOTO_TIPS_TEXT[k][0]}</strong><div>${PHOTO_TIPS_TEXT[k][1]}</div></div></div>`).join('')}
+      <button class="btn primary big block" id="newphoto" style="margin-top:18px">📷 Neues Foto</button>
+      <button class="btn ghost block" id="anyway" style="margin-top:8px">Trotzdem lesen</button>
+      <input type="file" id="pfile" accept="image/*" class="hidden">
+    </div>`;
+  $('#back').onclick = () => (st.prevRows ? go('review', { id: ch.id, rows: st.prevRows, pages: st.prevPages }) : go('chapter', { id: ch.id }));
+  $('#newphoto').onclick = () => $('#pfile').click();
+  $('#pfile').onchange = (e) => { const f = e.target.files[0]; if (f) go('crop', { id: ch.id, file: f, prevRows: st.prevRows, prevPages: st.prevPages }); };
+  $('#anyway').onclick = () => { const { view, ...rest } = st; go('scan', { ...rest, force: true }); };
+}
+
 /* ---------- Foto zuschneiden ---------- */
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 views.crop = () => {
@@ -1396,8 +1459,14 @@ views.scan = async () => {
     const pageBlob = await compressPhoto(file, crop).catch(() => null);
     const fullCanvas = await prepareImage(file, crop);
     // Seiten mit Tabellenlinien: alle Tabellen der Seite finden und jede einzeln in voller Auflösung lesen
-    let groups = [];
-    try { const tFull = analyzeTable(fullCanvas); groups = tFull ? tableGroups(tFull) : []; } catch (e) { console.warn(e); }
+    let groups = [], tFull = null;
+    try { tFull = analyzeTable(fullCanvas); groups = tFull ? tableGroups(tFull) : []; } catch (e) { console.warn(e); }
+    // Fotoprüfung: bei unscharfen, dunklen oder sehr schiefen Fotos lieber neu fotografieren
+    if (!state.force) {
+      const issues = await photoIssues(file, crop, tFull).catch(() => []);
+      if (cancelled) return;
+      if (issues.length) { URL.revokeObjectURL(preview); return showPhotoWarning(ch, issues); }
+    }
     const worker = await getWorker([LANGS[ch.lang].ocr, 'deu']);
     let rows = null;
     if (groups.length) {
@@ -1429,7 +1498,10 @@ views.scan = async () => {
       toast('Keine Wörter gefunden – probier es mit mehr Licht nochmal');
       return prevRows ? go('review', { id: ch.id, rows: prevRows, pages: prevPages }) : go('chapter', { id: ch.id });
     }
-    go('review', { id: ch.id, rows: [...(prevRows || []), ...rows], pages: [...(prevPages || []), ...(pageBlob ? [pageBlob] : [])] });
+    const withText = rows.filter(([a, b]) => (a || b) && !looksLikeJunk(a || 'x', b || 'x')).length;
+    const completeN = rows.filter(([a, b]) => a && b && !looksLikeJunk(a, b)).length;
+    const weak = withText >= 5 && completeN / withText < 0.6;
+    go('review', { id: ch.id, rows: [...(prevRows || []), ...rows], pages: [...(prevPages || []), ...(pageBlob ? [pageBlob] : [])], weak });
   } catch (e) {
     console.error(e);
     if (cancelled) return;
@@ -1453,6 +1525,9 @@ views.review = () => {
   const draw = () => {
     app.innerHTML = `
       <div class="topbar"><button class="iconbtn" id="back">‹</button><h1>Stimmt alles?</h1></div>
+      ${state.weak ? `<div class="banner" style="margin-top:0;margin-bottom:10px;background:var(--bad-soft)"><span class="ico">📷</span><div class="grow small"><strong>Viele Zeilen wurden nicht richtig erkannt.</strong> Am besten nochmal fotografieren: Handy gerade über die Seite halten, Buch flach, gutes Licht.
+        <div style="margin-top:8px"><button class="btn primary" id="rephoto" style="min-height:44px">📷 Neues Foto</button></div></div></div>
+        <input type="file" id="refile" accept="image/*" class="hidden">` : ''}
       <div class="banner yellow" style="margin-top:0;margin-bottom:14px"><span class="ico">🧐</span><div class="small">Vergleiche mit deinem Foto und verbessere Fehler (z. B. fehlende ä, ö, ü). <strong>Gelbe Felder</strong> genau ansehen – dort war die Erkennung unsicher. Nur Zeilen mit Haken werden gespeichert.</div></div>
       ${pageUrls.length ? `<div class="pagestrip">${pageUrls.map((u, i) => `<img src="${u}" alt="Foto ${i + 1}" data-big="${i}">`).join('')}<span class="muted tiny">Foto antippen = groß. Es wird nach dem Speichern gelöscht.</span></div>` : ''}
       <div class="row tiny muted" style="margin:0 4px 8px 46px;font-weight:800"><span class="grow">oben: ${L.flag} ${L.name} · unten: 🇩🇪 Deutsch</span></div>
@@ -1476,6 +1551,10 @@ views.review = () => {
     $('#swap').onclick = () => { rows.forEach((r) => ([r.f, r.g] = [r.g, r.f])); draw(); };
     $('#addrow').onclick = () => { rows.push({ f: '', g: '', on: true }); draw(); $$('.revrow').pop().querySelector('input[type=text]').focus(); };
     $('#more').onclick = () => $('#file').click();
+    if ($('#rephoto')) {
+      $('#rephoto').onclick = () => $('#refile').click();
+      $('#refile').onchange = (e) => { const f = e.target.files[0]; if (f) { pageUrls.forEach((u) => URL.revokeObjectURL(u)); go('crop', { id: ch.id, file: f }); } };
+    }
     $('#file').onchange = (e) => { const f = e.target.files[0]; if (f) go('crop', { id: ch.id, file: f, prevRows: asArrays(), prevPages: pages }); };
     $$('[data-big]').forEach((im) => (im.onclick = () => showImage(pageUrls[+im.dataset.big])));
     $$('.revrow').forEach((el) => {
