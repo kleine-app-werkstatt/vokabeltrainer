@@ -42,4 +42,9 @@ Antworten an den Nutzer auf Deutsch, kurz und Schritt für Schritt.
   per Zeile/Spalte zuordnen; leere Zellen in Zeilen mit Inhalt werden einzeln (2× vergrößert, PSM 6) nachgelesen;
   unsichere Kurz-Schnipsel werden verworfen; deutsche Spalte = kürzeste Einträge. Zum Vergleich wird immer auch klassisch
   gelesen (PSM 6, Standard von tesseract.js) und das Ergebnis mit mehr vollständigen Vokabeln genommen.
+- Bild wird als dunkelster Farbkanal (min(R,G,B)) verarbeitet: farbige (orange) Linien und farbige Schrift kontrastreicher.
+  Alle Tabellen einer Seite werden einzeln gelesen (`tableGroups`); Scheinspalten (Spalte mit Inhalt in < 40 % der Zeilen)
+  werden verworfen. Versuch „Linienstücke zusammenführen/parallel ergänzen“ brachte nichts → wieder entfernt.
+- Messstand (Simulator, „✓“-Zeilen, lokale Testfotos): EN-Foto 1 20/20, EN-Foto 2 29/29, Testseiten 24/24;
+  FR (Découvertes-Layout) S.200 25, S.201 16, S.202 15, S.203 8 (sehr schräg fotografiert), S.204 22.
 - Reines HTML/CSS/JS ohne Build. Texterkennung tesseract.js (vendor/, Apache-2.0), Schrift Nunito (fonts/, OFL).

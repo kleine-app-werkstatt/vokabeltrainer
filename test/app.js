@@ -17,7 +17,7 @@ const IMPRINT = null;
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '28.11.2026 a'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '02.12.2026 d'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -799,7 +799,8 @@ async function prepareImage(file, crop) {
     const d = ctx.getImageData(0, 0, c.width, c.height);
     const p = d.data;
     for (let i = 0; i < p.length; i += 4) {
-      let g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+      // dunkelster Farbkanal: farbige Linien (orange) und farbige Schrift heben sich so deutlich vom Papier ab
+      let g = Math.min(p[i], p[i + 1], p[i + 2]);
       g = Math.max(0, Math.min(255, (g - 128) * 1.35 + 128));
       p[i] = p[i + 1] = p[i + 2] = g;
     }
@@ -989,6 +990,30 @@ function analyzeTable(canvas) {
     if (cuts.length < 3 && cuts.every((x) => Math.abs(x - c.x) > span * 0.12)) cuts.push(c.x);
   }
   cuts.sort((a, b) => a - b);
+  if (lines.length >= 3 && cuts.length) {
+    const fill = () => {
+      const edgesX = [Math.max(0, tx0), ...cuts, Math.min(W, tx1)];
+      return edgesX.slice(0, -1).map((xa, k) => {
+        const xb = edgesX[k + 1], m = Math.round((xb - xa) * 0.08);
+        let filled = 0, bands = 0;
+        for (let li = 0; li < lines.length - 1; li++) {
+          const ya = Math.round(lines[li].mean + 4), yb = Math.round(lines[li + 1].mean - 4);
+          if (yb - ya < 6) continue;
+          bands++;
+          let ink = 0;
+          for (let y = ya; y < yb; y += 2) for (let x = xa + m; x < xb - m; x += 2) ink += D[y * W + x];
+          if (ink > ((yb - ya) * (xb - xa - 2 * m)) / 4 * 0.004) filled++;
+        }
+        return bands ? filled / bands : 1;
+      });
+    };
+    for (let guard = 0; guard < 3 && cuts.length; guard++) {
+      const f = fill(), mx = Math.max(...f);
+      const k = f.findIndex((v, i) => i >= 1 && v < mx * 0.4);
+      if (k < 1) break;
+      cuts.splice(k - 1, 1); // Grenze links der Scheinspalte entfernen
+    }
+  }
   // Beleuchtung ausgleichen (Schatten auf der Seite): Helligkeit relativ zur Umgebung
   const gn = new Uint8Array(N);
   const Rf = R * 3;
@@ -1049,6 +1074,29 @@ function tableRegion(tbl) {
   const x0 = Math.max(0, Math.min(...grp.map((l) => l.x0)) - tbl.W * 0.02), x1 = Math.min(tbl.W, Math.max(...grp.map((l) => l.x1)) + tbl.W * 0.02);
   const reg = { x0: x0 / tbl.W, y0: y0 / tbl.H, w: (x1 - x0) / tbl.W, h: (y1 - y0) / tbl.H };
   return reg.w * reg.h < 0.9 ? reg : null; // nur zuschneiden, wenn es wirklich kleiner wird
+}
+
+// Alle Tabellen einer Seite (Anteile 0–1): Folgen gleichmäßig verteilter Linien, getrennt durch Kästen/Bilder
+function tableGroups(tbl) {
+  const ls = tbl.lines;
+  if (ls.length < 3) return [];
+  const gaps = ls.slice(1).map((l, i) => l.mean - ls[i].mean).sort((a, b) => a - b);
+  const med = gaps[gaps.length >> 1];
+  const groups = [];
+  let cur = [ls[0]];
+  for (let i = 1; i < ls.length; i++) {
+    if (ls[i].mean - ls[i - 1].mean > med * 4.2) { groups.push(cur); cur = []; }
+    cur.push(ls[i]);
+  }
+  groups.push(cur);
+  const maxLen = Math.max(...ls.map((l) => l.x1 - l.x0));
+  return groups
+    .filter((g) => g.length >= 3 && g.some((l) => l.x1 - l.x0 > maxLen * 0.6))
+    .map((g) => {
+      const y0 = Math.max(0, g[0].mean - med * 1.1), y1 = Math.min(tbl.H, g[g.length - 1].mean + med * 1.1);
+      const x0 = Math.max(0, Math.min(...g.map((l) => l.x0)) - tbl.W * 0.02), x1 = Math.min(tbl.W, Math.max(...g.map((l) => l.x1)) + tbl.W * 0.02);
+      return { x0: x0 / tbl.W, y0: y0 / tbl.H, w: (x1 - x0) / tbl.W, h: (y1 - y0) / tbl.H };
+    });
 }
 
 // Wörter der Texterkennung in Tabellenzeilen und -spalten einsortieren
@@ -1209,6 +1257,63 @@ function looksLikeJunk(f, g) {
   return false;
 }
 
+// Eine Tabelle (bereits begradigt analysiert) lesen: Spalten einzeln, Lücken nachlesen, Wörter zuordnen
+async function readTableRows(canvas, tbl, worker, isCancelled) {
+  // Jede Spalte einzeln lesen (einfacheres Layout für die Texterkennung), Wörter danach per Linien zuordnen
+  const words = [];
+  const edges = [0, ...tbl.cuts, canvas.width];
+  await worker.setParameters({ tessedit_pageseg_mode: '4' });
+  try {
+    for (let c = 0; c < edges.length - 1; c++) {
+      const x0 = Math.max(0, edges[c] - 12), x1 = Math.min(canvas.width, edges[c + 1] + 12);
+      const strip = document.createElement('canvas');
+      strip.width = x1 - x0; strip.height = canvas.height;
+      strip.getContext('2d').drawImage(tbl.straight || canvas, x0, 0, strip.width, strip.height, 0, 0, strip.width, strip.height);
+      const s0 = $('#pstatus');
+      if (s0) s0.textContent = `Spalte ${c + 1} von ${edges.length - 1} wird gelesen …`;
+      const { data } = await worker.recognize(strip, {}, { blocks: true });
+      if (isCancelled()) return null;
+      for (const b of data.blocks || []) for (const pg of b.paragraphs || []) for (const ln of pg.lines || []) for (const w of ln.words || []) {
+        words.push({ ...w, bbox: { x0: w.bbox.x0 + x0, x1: w.bbox.x1 + x0, y0: w.bbox.y0, y1: w.bbox.y1 } });
+      }
+    }
+  } finally {
+    await worker.setParameters({ tessedit_pageseg_mode: '6' }); // Standard von tesseract.js
+  }
+  // Zweiter Durchgang: leere Zellen in Zeilen, in denen sonst etwas steht, einzeln und vergrößert lesen
+  if (tbl.targets) {
+    const T = tbl.targets, nC = edges.length - 1;
+    const rowOf = (w) => T.filter((t) => t < (w.bbox.y0 + w.bbox.y1) / 2).length;
+    const colOf = (w) => tbl.cuts.filter((c) => c < w.bbox.x0 + (w.bbox.x1 - w.bbox.x0) * 0.3).length;
+    const filled = new Set();
+    for (const w of words) if (w.confidence >= 35 && /\p{L}{2}/u.test(w.text)) filled.add(rowOf(w) * 10 + colOf(w));
+    const rowsWithText = [...new Set([...filled].map((k) => Math.floor(k / 10)))].filter((r) => r >= 1 && r < T.length);
+    const todo = [];
+    for (const r of rowsWithText) for (let c = 0; c < nC; c++) if (!filled.has(r * 10 + c)) todo.push([r, c]);
+    const s2 = $('#pstatus');
+    if (s2 && todo.length) s2.textContent = 'Lücken werden nachgelesen …';
+    for (const [r, c] of todo.slice(0, 20)) {
+      const y0 = Math.max(0, Math.floor(T[r - 1] - 4)), y1 = Math.min(canvas.height, Math.ceil(T[r] + 4));
+      const x0 = Math.max(0, edges[c] - 8), x1 = Math.min(canvas.width, edges[c + 1] + 8);
+      if (y1 - y0 < 12 || x1 - x0 < 12) continue;
+      const z = 2, cell = document.createElement('canvas');
+      cell.width = (x1 - x0) * z; cell.height = (y1 - y0) * z;
+      const cctx = cell.getContext('2d');
+      cctx.imageSmoothingQuality = 'high';
+      cctx.drawImage(tbl.straight, x0, y0, x1 - x0, y1 - y0, 0, 0, cell.width, cell.height);
+      const { data } = await worker.recognize(cell, {}, { blocks: true });
+      if (isCancelled()) return null;
+      for (const b of data.blocks || []) for (const pg of b.paragraphs || []) for (const ln of pg.lines || []) for (const w of ln.words || []) {
+        const bb = { x0: x0 + w.bbox.x0 / z, x1: x0 + w.bbox.x1 / z, y0: y0 + w.bbox.y0 / z, y1: y0 + w.bbox.y1 / z };
+        const cy = (bb.y0 + bb.y1) / 2;
+        if (cy <= T[r - 1] || cy >= T[r]) continue; // nur Wörter, die wirklich in dieser Zeile liegen
+        words.push({ ...w, bbox: bb });
+      }
+    }
+  }
+  return tableRows({ blocks: [{ paragraphs: [{ lines: [{ words }] }] }] }, tbl) || [];
+}
+
 /* ---------- Foto zuschneiden ---------- */
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 views.crop = () => {
@@ -1290,82 +1395,31 @@ views.scan = async () => {
   try {
     const pageBlob = await compressPhoto(file, crop).catch(() => null);
     const fullCanvas = await prepareImage(file, crop);
-    let canvas = fullCanvas;
-    // Seiten mit Tabellenlinien: Linien finden, Tabelle automatisch zuschneiden und in voller Auflösung lesen
-    let tbl = null;
-    try {
-      tbl = analyzeTable(canvas);
-      const reg = tbl && tableRegion(tbl);
-      if (reg) {
-        const c0 = crop || { x: 0, y: 0, w: 1, h: 1 };
-        const crop2 = { x: c0.x + reg.x0 * c0.w, y: c0.y + reg.y0 * c0.h, w: reg.w * c0.w, h: reg.h * c0.h };
-        const zoomed = await prepareImage(file, crop2);
-        const t2 = analyzeTable(zoomed);
-        if (t2 && t2.lines.length >= 3 && t2.cuts.length >= 1) { canvas = zoomed; tbl = t2; }
-      }
-    } catch (e) { console.warn(e); }
-    const useTable = !!(tbl && tbl.lines.length >= 3 && tbl.cuts.length >= 1);
+    // Seiten mit Tabellenlinien: alle Tabellen der Seite finden und jede einzeln in voller Auflösung lesen
+    let groups = [];
+    try { const tFull = analyzeTable(fullCanvas); groups = tFull ? tableGroups(tFull) : []; } catch (e) { console.warn(e); }
     const worker = await getWorker([LANGS[ch.lang].ocr, 'deu']);
     let rows = null;
-    if (useTable) {
-      // Jede Spalte einzeln lesen (einfacheres Layout für die Texterkennung), Wörter danach per Linien zuordnen
-      const words = [];
-      const edges = [0, ...tbl.cuts, canvas.width];
-      await worker.setParameters({ tessedit_pageseg_mode: '4' });
-      try {
-        for (let c = 0; c < edges.length - 1; c++) {
-          const x0 = Math.max(0, edges[c] - 12), x1 = Math.min(canvas.width, edges[c + 1] + 12);
-          const strip = document.createElement('canvas');
-          strip.width = x1 - x0; strip.height = canvas.height;
-          strip.getContext('2d').drawImage(tbl.straight || canvas, x0, 0, strip.width, strip.height, 0, 0, strip.width, strip.height);
-          const s0 = $('#pstatus');
-          if (s0) s0.textContent = `Spalte ${c + 1} von ${edges.length - 1} wird gelesen …`;
-          const { data } = await worker.recognize(strip, {}, { blocks: true });
-          if (cancelled) return;
-          for (const b of data.blocks || []) for (const pg of b.paragraphs || []) for (const ln of pg.lines || []) for (const w of ln.words || []) {
-            words.push({ ...w, bbox: { x0: w.bbox.x0 + x0, x1: w.bbox.x1 + x0, y0: w.bbox.y0, y1: w.bbox.y1 } });
-          }
-        }
-      } finally {
-        await worker.setParameters({ tessedit_pageseg_mode: '6' }); // Standard von tesseract.js
+    if (groups.length) {
+      rows = [];
+      const c0 = crop || { x: 0, y: 0, w: 1, h: 1 };
+      for (let gi = 0; gi < groups.length; gi++) {
+        const reg = groups[gi];
+        const st = $('#pstatus');
+        if (st) st.textContent = `Tabelle ${gi + 1} von ${groups.length} wird gelesen …`;
+        const zoomed = await prepareImage(file, { x: c0.x + reg.x0 * c0.w, y: c0.y + reg.y0 * c0.h, w: reg.w * c0.w, h: reg.h * c0.h });
+        let t2 = null;
+        try { t2 = analyzeTable(zoomed); } catch (e) { console.warn(e); }
+        if (!t2 || t2.lines.length < 2 || !t2.cuts.length) continue;
+        const r = await readTableRows(zoomed, t2, worker, () => cancelled);
+        if (r === null) return;
+        rows.push(...r);
       }
-      // Zweiter Durchgang: leere Zellen in Zeilen, in denen sonst etwas steht, einzeln und vergrößert lesen
-      if (tbl.targets) {
-        const T = tbl.targets, nC = edges.length - 1;
-        const rowOf = (w) => T.filter((t) => t < (w.bbox.y0 + w.bbox.y1) / 2).length;
-        const colOf = (w) => tbl.cuts.filter((c) => c < w.bbox.x0 + (w.bbox.x1 - w.bbox.x0) * 0.3).length;
-        const filled = new Set();
-        for (const w of words) if (w.confidence >= 35 && /\p{L}{2}/u.test(w.text)) filled.add(rowOf(w) * 10 + colOf(w));
-        const rowsWithText = [...new Set([...filled].map((k) => Math.floor(k / 10)))].filter((r) => r >= 1 && r < T.length);
-        const todo = [];
-        for (const r of rowsWithText) for (let c = 0; c < nC; c++) if (!filled.has(r * 10 + c)) todo.push([r, c]);
-        const s2 = $('#pstatus');
-        if (s2 && todo.length) s2.textContent = 'Lücken werden nachgelesen …';
-        for (const [r, c] of todo.slice(0, 20)) {
-          const y0 = Math.max(0, Math.floor(T[r - 1] - 4)), y1 = Math.min(canvas.height, Math.ceil(T[r] + 4));
-          const x0 = Math.max(0, edges[c] - 8), x1 = Math.min(canvas.width, edges[c + 1] + 8);
-          if (y1 - y0 < 12 || x1 - x0 < 12) continue;
-          const z = 2, cell = document.createElement('canvas');
-          cell.width = (x1 - x0) * z; cell.height = (y1 - y0) * z;
-          const cctx = cell.getContext('2d');
-          cctx.imageSmoothingQuality = 'high';
-          cctx.drawImage(tbl.straight, x0, y0, x1 - x0, y1 - y0, 0, 0, cell.width, cell.height);
-          const { data } = await worker.recognize(cell, {}, { blocks: true });
-          if (cancelled) return;
-          for (const b of data.blocks || []) for (const pg of b.paragraphs || []) for (const ln of pg.lines || []) for (const w of ln.words || []) {
-            const bb = { x0: x0 + w.bbox.x0 / z, x1: x0 + w.bbox.x1 / z, y0: y0 + w.bbox.y0 / z, y1: y0 + w.bbox.y1 / z };
-            const cy = (bb.y0 + bb.y1) / 2;
-            if (cy <= T[r - 1] || cy >= T[r]) continue; // nur Wörter, die wirklich in dieser Zeile liegen
-            words.push({ ...w, bbox: bb });
-          }
-        }
-      }
-      rows = tableRows({ blocks: [{ paragraphs: [{ lines: [{ words }] }] }] }, tbl);
     }
     // Zum Vergleich immer auch klassisch lesen; genommen wird das Ergebnis mit mehr vollständigen Vokabeln
     const complete = (rs) => (rs || []).filter((r) => r[0] && r[1] && !looksLikeJunk(r[0], r[1])).length;
     const s1 = $('#pstatus');
-    if (s1 && useTable) s1.textContent = 'Gegenprobe …';
+    if (s1 && groups.length) s1.textContent = 'Gegenprobe …';
     const { data } = await worker.recognize(fullCanvas, {}, { text: true, blocks: true });
     if (cancelled) return;
     const plainRows = buildRows(linesFromResult(data).filter((l) => l.text || l.conf > 35));
