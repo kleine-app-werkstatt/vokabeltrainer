@@ -17,7 +17,7 @@ const IMPRINT = null;
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '02.12.2026 e'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '02.12.2026 f'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -506,6 +506,7 @@ views.home = () => {
       <p><strong>Los geht's mit deinem ersten Kapitel!</strong></p>
       <p class="muted small">Leg ein Kapitel an – danach fotografierst du einfach die Vokabelseite aus deinem Schulbuch.</p>
       <button class="btn primary big block" id="new-ch-hero">+ Erstes Kapitel anlegen</button>
+      <button class="btn teal-soft block" style="margin-top:12px" id="paste-ch">📥 Kapitel aus einer Nachricht einfügen</button>
     </div>`}
     ${banners.join('')}
     ${tests.length ? `<h2>📅 Deine Tests</h2><div class="tests">${tests.map(({ c, t }) => `
@@ -521,12 +522,14 @@ views.home = () => {
       return list.length ? `<h2>${LANGS[l].flag} ${LANGS[l].name}</h2><div class="tiles">${list.map(tile).join('')}</div>` : '';
     }).join('') : ''}
     ${verbTile()}
-    ${db.cards.length || db.chapters.length ? `<button class="btn block" style="margin-top:22px" id="new-ch">+ Neues Kapitel</button>` : ''}
+    ${db.cards.length || db.chapters.length ? `<div class="grid2" style="margin-top:22px"><button class="btn" id="new-ch">+ Neues Kapitel</button><button class="btn teal-soft" id="paste-ch">📥 Kapitel einfügen</button></div>` : ''}
     ${archived.length ? `<details class="archive" style="margin-top:14px"><summary>📦 Abgeschlossene Kapitel (${archived.length}) ›</summary><div class="tiles">${archived.map(tile).join('')}</div>
       <p class="muted tiny" style="margin-top:8px">Die Wörter daraus kommen trotzdem ab und zu zur Wiederholung dran.</p></details>` : ''}
   `;
   $('#me').onclick = () => go('me');
   ['#new-ch', '#new-ch-hero'].forEach((id) => { const b = $(id); if (b) b.onclick = () => chapterDialog(); });
+  const pc = $('#paste-ch');
+  if (pc) pc.onclick = pasteChapterDialog;
   $$('[data-ch]').forEach((b) => (b.onclick = () => go('chapter', { id: b.dataset.ch })));
   const ld = $('#learn-due');
   if (ld) ld.onclick = () => startSession(pickDue(db.cards), 'Fällige Vokabeln');
@@ -561,7 +564,7 @@ async function chapterDialog(ch) {
     <input type="date" id="chtest" value="${esc(ch?.testDate)}" min="${dayKey()}">
     ${ch?.testDate ? `<button type="button" class="btn ghost" id="cleartest" style="min-height:40px;padding:0 4px">Testtermin entfernen</button>` : ''}
     ${!isNew ? `<label class="row" style="margin-top:16px;gap:12px;font-weight:800"><input type="checkbox" id="charch" ${ch.archived ? 'checked' : ''} style="width:24px;height:24px;accent-color:var(--primary)"> Kapitel ist abgeschlossen (ins Archiv)</label>
-    <button type="button" class="btn teal-soft block" id="chshare" style="margin-top:14px">📤 Kapitel teilen (z. B. mit Geschwistern)</button>` : ''}
+    <button type="button" class="btn teal-soft block" id="chshare" style="margin-top:14px">📄 Kapitel als Datei teilen</button>` : ''}
     <div class="actions" style="justify-content:space-between">
       ${isNew ? '<span></span>' : '<button class="btn danger" value="delete">Löschen</button>'}
       <span class="row"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">${isNew ? 'Anlegen' : 'Speichern'}</button></span>
@@ -646,6 +649,7 @@ views.chapter = () => {
       </div>
       ${clozeCards(cs).length < 3 ? `<p class="muted tiny" style="margin:10px 0 0">Für den Lückentext braucht es Beispielsätze. Stehen im Buch Beispielsätze neben den Vokabeln, übernimmt die App sie beim Fotografieren automatisch. Du kannst sie auch bei jeder Vokabel selbst eintragen (Vokabel antippen).</p>` : ''}
     </div>
+    <button class="btn teal-soft block" id="ch-send" style="margin-top:14px">📤 Kapitel senden (z. B. per WhatsApp)</button>
     <h2>Weitere Vokabeln hinzufügen</h2>
     <div class="stack">
       <button class="btn teal big block" id="scan">📷 Nächste Seite fotografieren</button>
@@ -671,6 +675,7 @@ views.chapter = () => {
     $('#l-all').onclick = () => startSession(shuffle(cs), ch.name, true);
     $('#l-prob').onclick = () => startSession(shuffle(probs), `${ch.name} – Schwierige`, true);
     $('#ex-test').onclick = () => startExam(ch, 'test');
+    $('#ch-send').onclick = () => sendChapter(ch);
     $('#ex-cloze').onclick = () => startExam(ch, 'cloze');
   }
   $('#scan').onclick = () => $('#file').click();
@@ -2246,6 +2251,7 @@ function importPack(pack) {
     }
     if (ex && !c.example) { c.example = String(ex); c.exampleDe = exDe ? String(exDe) : ''; sentences++; }
   });
+  if (pack.testDate && !ch.testDate && pack.testDate >= dayKey()) ch.testDate = pack.testDate;
   save();
   return { created, added, sentences, chapter: ch };
 }
@@ -2410,6 +2416,81 @@ views.examResult = () => {
     a.textContent = '✓ Bericht geöffnet';
   }));
 };
+
+/* ---------- Kapitel per Nachricht senden / einfügen ----------
+   Das Kapitel wird als kurzer Text-Code verschickt (komprimiert, Base64). Kein Server: die Nachricht geht
+   z. B. per WhatsApp an das Kind, das sie kopiert und in der App einfügt. Erneutes Senden ergänzt nur neue Wörter. */
+const b64url = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64url = (t) => { const s = atob(t.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((t.length + 3) % 4)); return Uint8Array.from(s, (c) => c.charCodeAt(0)); };
+async function encodeChapterCode(pack) {
+  const json = JSON.stringify(pack);
+  if (typeof CompressionStream === 'function') {
+    try {
+      const out = new Uint8Array(await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+      return 'VT1:' + b64url(out);
+    } catch (e) { /* ohne Komprimierung weiter */ }
+  }
+  return 'VT0:' + b64url(new TextEncoder().encode(json));
+}
+async function decodeChapterCode(text) {
+  const i = text.search(/VT[01]:/);
+  if (i < 0) throw new Error('nocode');
+  const kind = text[i + 2], code = (text.slice(i + 4).replace(/\s+/g, '').match(/^[A-Za-z0-9_-]+/) || [''])[0];
+  const bytes = unb64url(code);
+  const json = kind === '1'
+    ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()
+    : new TextDecoder().decode(bytes);
+  const pack = JSON.parse(json);
+  if (pack.type !== 'vokabel-kapitel') throw new Error('format');
+  return pack;
+}
+function chapterPack(ch) {
+  return {
+    type: 'vokabel-kapitel', id: ch.source || 'k-' + ch.id, name: ch.name, lang: ch.lang,
+    ...(ch.testDate && ch.testDate >= dayKey() ? { testDate: ch.testDate } : {}),
+    cards: cardsOf(ch.id).map((c) => (c.example ? [c.foreign, c.german, c.example, c.exampleDe || ''] : [c.foreign, c.german])),
+  };
+}
+async function sendChapter(ch) {
+  const pack = chapterPack(ch);
+  if (!pack.cards.length) return toast('Das Kapitel hat noch keine Vokabeln');
+  const code = await encodeChapterCode(pack);
+  const t = pack.testDate ? ` · Test am ${fmtDate(keyToTime(pack.testDate), { day: '2-digit', month: '2-digit' })}` : '';
+  const text = `📚 Vokabeln: „${ch.name}“ (${LANGS[ch.lang].flag} ${plural(pack.cards.length, 'Vokabel', 'Vokabeln')}${t})\n`
+    + `So geht's: Diese Nachricht lange drücken → Kopieren → im Vokabeltrainer „📥 Kapitel einfügen“ tippen.\n\n${code}`;
+  try {
+    if (navigator.share) { await navigator.share({ text }); return; }
+  } catch (e) { if (e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); toast('Kopiert – jetzt in WhatsApp einfügen und senden'); return; } catch (e) { /* weiter */ }
+  dialog(`<h3>Kapitel senden</h3><p class="small muted">Diesen Text kopieren und per WhatsApp schicken:</p>
+    <textarea readonly style="min-height:200px">${esc(text)}</textarea>
+    <div class="actions"><button class="btn primary" value="ok">Fertig</button></div>`);
+}
+async function pasteChapterDialog() {
+  const p = dialog(`<h3>📥 Kapitel einfügen</h3>
+    <p class="small muted">Nachricht in WhatsApp lange drücken → <strong>Kopieren</strong>. Dann hier einfügen:</p>
+    <button type="button" class="btn teal block" id="pc-clip">📋 Aus der Zwischenablage einfügen</button>
+    <textarea id="pc-text" placeholder="… oder hier einfügen (lange drücken → Einsetzen)" style="min-height:120px;margin-top:10px"></textarea>
+    <div class="actions"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">Weiter</button></div>`,
+  (form) => { if (!$('#pc-text', form).value.trim()) { toast('Bitte zuerst die Nachricht einfügen'); return false; } });
+  $('#pc-clip').onclick = async () => {
+    try { const t = await navigator.clipboard.readText(); if (t) { $('#pc-text').value = t; return; } } catch (e) { /* nicht erlaubt */ }
+    toast('Bitte lange ins Feld drücken und „Einsetzen“ wählen');
+    $('#pc-text').focus();
+  };
+  if ((await p) !== 'ok') return;
+  let pack;
+  try { pack = await decodeChapterCode($('#pc-text').value); } catch (e) { return toast('In diesem Text ist kein Kapitel-Code – bitte die ganze Nachricht kopieren'); }
+  const exists = db.chapters.find((c) => c.source === pack.id);
+  const ok = await dialog(`<h3>${LANGS[pack.lang].flag} ${esc(pack.name)}</h3>
+    <p>${plural(pack.cards.length, 'Vokabel', 'Vokabeln')}${pack.testDate ? ` · 📅 Test am ${fmtDate(keyToTime(pack.testDate), { weekday: 'short', day: '2-digit', month: '2-digit' })}` : ''}</p>
+    <p class="muted small">${exists ? 'Das Kapitel hast du schon – es werden nur neue Vokabeln ergänzt. Dein Lernstand bleibt erhalten.' : 'Das Kapitel wird neu angelegt.'}</p>
+    <div class="actions"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">Übernehmen</button></div>`);
+  if (ok !== 'ok') return;
+  const r = importPack(pack);
+  toast(r.created ? `🎉 „${pack.name}“ mit ${plural(r.added, 'Vokabel', 'Vokabeln')} übernommen` : r.added ? `${plural(r.added, 'neue Vokabel', 'neue Vokabeln')} ergänzt` : 'Schon alles da ✓');
+  go('chapter', { id: r.chapter.id });
+}
 
 /* ---------- Kapitel teilen ---------- */
 async function shareChapter(ch) {

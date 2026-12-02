@@ -33,6 +33,9 @@ Antworten an den Nutzer auf Deutsch, kurz und Schritt für Schritt.
   dem Gerät, damit keine Einwilligung nach TDDDG nötig ist) ist eingerichtet:
   `COUNTER_CODE` = kleine-app-werkstatt (Konto kleine-app-werkstatt.goatcounter.com angelegt), in test/ aktiv, Echtversion erst nach „übernehmen“.
   `IMPRINT` (Impressum) ebenfalls leer; Abschnitt „Datenschutz & Impressum“ unter Mein Bereich.
+- Kapitel senden (Vater → Kinder): Kapitel als Text-Code `VT1:` (deflate-raw + Base64url, Fallback `VT0:`) per Teilen-Menü/WhatsApp;
+  Kind kopiert Nachricht → „📥 Kapitel einfügen“. Kapitel-ID (`source`) bleibt gleich → erneutes Senden ergänzt nur neue Wörter,
+  Lernstand bleibt. Testtermin wird mitgeschickt. Kein Server.
 - WhatsApp-Bericht per wa.me-Link (Kind tippt auf Senden); Empfänger im Elternbereich mit PIN.
 - Kommerzialisierung vorerst nicht; Hinweise (App-Store-Abo vs. Web-Abo, Arbeitgeber, Datenschutz, Steuern) wurden besprochen.
 
