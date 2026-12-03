@@ -133,8 +133,10 @@ p { margin: 0 0 12px; }
 }
 .tile.fr { border-left-color: var(--fr); }
 .tile:active { transform: translateY(2px); }
-.tile .title { font-weight: 900; font-size: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tile .flag { font-size: 30px; }
+.tile .title { font-weight: 900; font-size: 18px; line-height: 1.25; overflow-wrap: anywhere; }
+.tile .row { align-items: flex-start; gap: 8px; }
+.tile.folder { border-left-color: var(--purple, #8b5cf6); }
+.tile .flag { font-size: 28px; flex: none; }
 .badge { background: var(--primary); color: #fff; border-radius: 999px; padding: 2px 11px; font-size: 15px; font-weight: 900; }
 .badge.purple { background: var(--purple); }
 .chev { color: var(--muted); font-size: 26px; font-weight: 400; }

@@ -17,7 +17,7 @@ const IMPRINT = null;
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '03.12.2026 d'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '03.12.2026 e'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -36,6 +36,7 @@ function emptyDb() {
     version: 3,
     profile: { name: '', avatar: '🦊' },
     chapters: [],
+    folders: [],
     cards: [],
     days: {},
     settings: { direction: 'auto', mode: 'type', sessionSize: 20, sound: true, autoSpeak: false, dailyGoal: 20 },
@@ -58,6 +59,7 @@ function migrate(d) {
   out.badges = d.badges || {};
   out.verbs = d.verbs || {};
   out.ownVerbs = d.ownVerbs || [];
+  out.folders = Array.isArray(d.folders) ? d.folders : [];
   out.chapters.forEach((c) => { if (c.testDate === undefined) c.testDate = ''; if (c.archived === undefined) c.archived = false; });
   if ((d.version || 1) < 3 && out.settings.direction === 'mixed') out.settings.direction = 'auto';
   out.version = 3;
@@ -95,6 +97,62 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 const chapter = (id) => db.chapters.find((c) => c.id === id);
+const folder = (id) => (id ? db.folders.find((f) => f.id === id) : null);
+const byName = (a, b) => a.name.localeCompare(b.name, 'de', { numeric: true, sensitivity: 'base' });
+const chaptersIn = (fid) => db.chapters.filter((c) => (folder(c.folderId) ? c.folderId : '') === (fid || '')).sort(byName);
+// Ordner-Auswahl für Dialoge; Wert "__new" legt danach einen neuen Ordner an
+function folderSelect(selected) {
+  return `<label class="field" style="margin-top:14px" for="fsel">📁 Ordner</label>
+    <select id="fsel"><option value="">– kein Ordner –</option>${[...db.folders].sort(byName).map((f) => `<option value="${f.id}" ${f.id === selected ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}<option value="__new">+ Neuer Ordner …</option></select>`;
+}
+async function folderFromSelect(val) {
+  if (val !== '__new') return folder(val) ? val : '';
+  const f = await folderDialog();
+  return f ? f.id : '';
+}
+async function folderDialog(f) {
+  const isNew = !f;
+  const res = await dialog(`<h3>${isNew ? '📁 Neuer Ordner' : '📁 Ordner bearbeiten'}</h3>
+    <label class="field" for="fname">Name</label>
+    <input type="text" id="fname" value="${esc(f?.name)}" placeholder="z. B. Englisch 6. Klasse" autocomplete="off" maxlength="60">
+    <div class="actions" style="justify-content:space-between">
+      ${isNew ? '<span></span>' : '<button class="btn danger" value="delete">Löschen</button>'}
+      <span class="row"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">${isNew ? 'Anlegen' : 'Speichern'}</button></span>
+    </div>`, (form) => { if (!$('#fname', form).value.trim()) { toast('Bitte gib einen Namen ein'); return false; } });
+  if (res === 'ok') {
+    const name = $('#fname').value.trim();
+    if (isNew) { f = { id: uid(), name, created: Date.now() }; db.folders.push(f); } else f.name = name;
+    save();
+    return f;
+  }
+  if (res === 'delete') {
+    const n = db.chapters.filter((c) => c.folderId === f.id).length;
+    if (!(await confirmDlg('Ordner löschen?', `Der Ordner „${f.name}“ wird gelöscht. ${n ? `Die ${plural(n, 'Kapitel', 'Kapitel')} darin bleiben erhalten und stehen danach wieder direkt auf der Startseite.` : ''}`))) return null;
+    db.chapters.forEach((c) => { if (c.folderId === f.id) c.folderId = ''; });
+    db.folders = db.folders.filter((x) => x !== f);
+    save();
+    go('home');
+  }
+  return null;
+}
+async function moveChaptersDialog(f) {
+  const others = db.chapters.filter((c) => c.folderId !== f.id).sort(byName);
+  if (!others.length) return toast('Alle Kapitel sind schon in diesem Ordner');
+  const res = await dialog(`<h3>📂 Kapitel in „${esc(f.name)}“ verschieben</h3>
+    <label class="row" style="gap:12px;font-weight:900;margin:6px 0"><input type="checkbox" id="mv-all" style="width:24px;height:24px;accent-color:var(--primary)"> Alle auswählen</label>
+    <div style="max-height:46vh;overflow:auto;border-top:2px solid var(--line);padding-top:6px">${others.map((c) => `<label class="row" style="gap:12px;padding:7px 0;font-weight:700"><input type="checkbox" data-mv="${c.id}" style="width:24px;height:24px;flex:none;accent-color:var(--primary)"><span class="grow">${LANGS[c.lang].flag} ${esc(c.name)}${folder(c.folderId) ? ` <span class="muted tiny">(in ${esc(folder(c.folderId).name)})</span>` : ''}</span></label>`).join('')}</div>
+    <div class="actions"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">Verschieben</button></div>`);
+  if (res !== 'ok') return;
+  const ids = $$('[data-mv]').filter((x) => x.checked).map((x) => x.dataset.mv);
+  db.chapters.forEach((c) => { if (ids.includes(c.id)) c.folderId = f.id; });
+  save();
+  toast(`${plural(ids.length, 'Kapitel', 'Kapitel')} verschoben`);
+  render();
+}
+document.addEventListener('change', (e) => {
+  if (e.target.id !== 'mv-all') return;
+  $$('[data-mv]').forEach((x) => (x.checked = e.target.checked));
+});
 const cardsOf = (chId) => db.cards.filter((c) => c.chapterId === chId);
 const isProblem = (c) => c.wrong >= 2 && c.wrong >= c.right / 2 && c.box <= 3;
 
@@ -461,21 +519,13 @@ views.home = () => {
   const problems = db.cards.filter(isProblem);
   const s = streak();
   const today = db.days[dayKey()] ? dayRec() : { right: 0, wrong: 0, secs: 0 };
-  const active = db.chapters.filter((c) => !c.archived);
-  const archived = db.chapters.filter((c) => c.archived);
+  const loose = chaptersIn('');
+  const active = loose.filter((c) => !c.archived);
+  const archived = loose.filter((c) => c.archived);
+  const folders = [...db.folders].sort(byName);
   const tests = db.chapters.map((c) => ({ c, t: testInfo(c) })).filter((x) => x.t).sort((a, b) => a.t.daysLeft - b.t.daysLeft);
 
-  const tile = (ch) => {
-    const cs = cardsOf(ch.id);
-    const d = cs.filter(isDue).length;
-    const t = testInfo(ch);
-    return `<button class="tile ${ch.lang}" data-ch="${ch.id}">
-      <span class="flag">${LANGS[ch.lang].flag}</span>
-      <div class="grow"><div class="row"><span class="title grow">${esc(ch.name)}</span>${d ? `<span class="badge">${d}</span>` : ''}</div>
-      <div class="muted small">${plural(cs.length, 'Vokabel', 'Vokabeln')} · ${progressPct(cs)} % gelernt${t ? ` · 📅 Test ${daysLabel(t.daysLeft)}` : ''}</div>${distBar(cs)}</div>
-      <span class="chev">›</span></button>`;
-  };
-
+  const tile = chapterTile;
   const banners = [];
   if (db.parent.recipients.length) {
     for (const k of [dayKey(Date.now() - DAY), dayKey()]) {
@@ -527,19 +577,24 @@ views.home = () => {
         <div class="meter"><div style="width:${t.ready}%"></div></div>
         <div class="small" style="margin-top:8px">${t.daysLeft === 0 ? 'Viel Glück! 🍀' : t.doneToday >= t.target ? '✅ Tagesziel geschafft' : `🎯 Heute noch ${t.target - t.doneToday} üben`}</div>
       </button>`).join('')}</div>` : ''}
+    ${folders.length ? `<h2>📁 Ordner</h2><div class="tiles">${folders.map(folderTile).join('')}</div>` : ''}
     ${active.length ? ['en', 'fr'].map((l) => {
       const list = active.filter((c) => c.lang === l);
       return list.length ? `<h2>${LANGS[l].flag} ${LANGS[l].name}</h2><div class="tiles">${list.map(tile).join('')}</div>` : '';
     }).join('') : ''}
     ${verbTile()}
-    ${db.cards.length || db.chapters.length ? `<div class="grid2" style="margin-top:22px"><button class="btn" id="new-ch">+ Neues Kapitel</button><button class="btn teal-soft" id="paste-ch">📥 Kapitel einfügen</button></div>` : ''}
+    ${db.cards.length || db.chapters.length ? `<div class="grid2" style="margin-top:22px"><button class="btn" id="new-ch">+ Neues Kapitel</button><button class="btn teal-soft" id="paste-ch">📥 Kapitel einfügen</button></div>
+    <button class="btn block" id="new-folder" style="margin-top:12px">📁 Neuer Ordner</button>` : ''}
     ${archived.length ? `<details class="archive" style="margin-top:14px"><summary>📦 Abgeschlossene Kapitel (${archived.length}) ›</summary><div class="tiles">${archived.map(tile).join('')}</div>
       <p class="muted tiny" style="margin-top:8px">Die Wörter daraus kommen trotzdem ab und zu zur Wiederholung dran.</p></details>` : ''}
   `;
   $('#me').onclick = () => go('me');
   ['#new-ch', '#new-ch-hero'].forEach((id) => { const b = $(id); if (b) b.onclick = () => chapterDialog(); });
+  const nf = $('#new-folder');
+  if (nf) nf.onclick = async () => { const f = await folderDialog(); if (f) go('folder', { id: f.id }); };
+  $$('[data-folder]').forEach((b) => (b.onclick = () => go('folder', { id: b.dataset.folder })));
   const pc = $('#paste-ch');
-  if (pc) pc.onclick = pasteChapterDialog;
+  if (pc) pc.onclick = () => pasteChapterDialog('');
   $$('[data-ch]').forEach((b) => (b.onclick = () => go('chapter', { id: b.dataset.ch })));
   const ld = $('#learn-due');
   if (ld) ld.onclick = () => startSession(pickDue(db.cards), 'Fällige Vokabeln');
@@ -551,6 +606,55 @@ views.home = () => {
   if (qb) qb.onclick = exportData;
   bindSent();
 };
+function chapterTile(ch) {
+  const cs = cardsOf(ch.id);
+  const d = cs.filter(isDue).length;
+  const t = testInfo(ch);
+  return `<button class="tile ${ch.lang}" data-ch="${ch.id}">
+    <span class="flag">${LANGS[ch.lang].flag}</span>
+    <div class="grow"><div class="row"><span class="title grow">${esc(ch.name)}</span>${d ? `<span class="badge">${d}</span>` : ''}</div>
+    <div class="muted small">${plural(cs.length, 'Vokabel', 'Vokabeln')} · ${progressPct(cs)} % gelernt${t ? ` · 📅 Test ${daysLabel(t.daysLeft)}` : ''}</div>${distBar(cs)}</div>
+    <span class="chev">›</span></button>`;
+}
+function folderTile(f) {
+  const chs = db.chapters.filter((c) => c.folderId === f.id);
+  const ids = new Set(chs.map((c) => c.id));
+  const cs = db.cards.filter((c) => ids.has(c.chapterId));
+  const d = cs.filter(isDue).length;
+  const flags = [...new Set(chs.map((c) => LANGS[c.lang].flag))].join(' ');
+  return `<button class="tile folder" data-folder="${f.id}">
+    <span class="flag">📁</span>
+    <div class="grow"><div class="row"><span class="title grow">${esc(f.name)}</span>${d ? `<span class="badge">${d}</span>` : ''}</div>
+    <div class="muted small">${flags ? flags + ' · ' : ''}${plural(chs.length, 'Kapitel', 'Kapitel')} · ${plural(cs.length, 'Vokabel', 'Vokabeln')}</div>${distBar(cs)}</div>
+    <span class="chev">›</span></button>`;
+}
+
+/* ---------- Ordneransicht ---------- */
+views.folder = () => {
+  const f = folder(state.id);
+  if (!f) return go('home');
+  const chs = chaptersIn(f.id);
+  const active = chs.filter((c) => !c.archived), archived = chs.filter((c) => c.archived);
+  const ids = new Set(chs.map((c) => c.id));
+  const cs = db.cards.filter((c) => ids.has(c.chapterId));
+  const due = cs.filter(isDue);
+  app.innerHTML = `
+    <div class="topbar"><button class="iconbtn" id="back">‹</button><h1>📁 ${esc(f.name)}</h1><button class="iconbtn" id="menu" aria-label="Ordner bearbeiten">✏️</button></div>
+    ${due.length ? `<button class="btn primary big block" id="f-learn" style="margin-bottom:14px">🚀 ${due.length} fällige lernen</button>` : ''}
+    ${active.length ? `<div class="tiles">${active.map(chapterTile).join('')}</div>` : `<div class="card center"><div style="font-size:46px">📂</div><p><strong>Der Ordner ist noch leer.</strong></p><p class="muted small">Verschiebe vorhandene Kapitel hierher oder leg ein neues an.</p></div>`}
+    <button class="btn block" id="f-move" style="margin-top:22px">📂 Kapitel hierher verschieben</button>
+    <div class="grid2" style="margin-top:12px"><button class="btn" id="f-new">+ Neues Kapitel</button><button class="btn teal-soft" id="f-paste">📥 Kapitel einfügen</button></div>
+    ${archived.length ? `<details class="archive" style="margin-top:14px"><summary>📦 Abgeschlossene Kapitel (${archived.length}) ›</summary><div class="tiles">${archived.map(chapterTile).join('')}</div></details>` : ''}`;
+  $('#back').onclick = () => go('home');
+  $('#menu').onclick = async () => { await folderDialog(f); if (folder(f.id)) render(); };
+  $$('[data-ch]').forEach((b) => (b.onclick = () => go('chapter', { id: b.dataset.ch })));
+  $('#f-move').onclick = () => moveChaptersDialog(f);
+  $('#f-new').onclick = () => chapterDialog(null, f.id);
+  $('#f-paste').onclick = () => pasteChapterDialog(f.id);
+  const fl = $('#f-learn');
+  if (fl) fl.onclick = () => startSession(pickDue(cs), f.name);
+};
+
 function bindSent() {
   $$('[data-sent]').forEach((a) => a.addEventListener('click', () => {
     const [k, rid] = a.dataset.sent.split('|');
@@ -562,17 +666,18 @@ function bindSent() {
 }
 
 /* ---------- Kapitel anlegen / bearbeiten ---------- */
-async function chapterDialog(ch) {
+async function chapterDialog(ch, presetFolder = '') {
   const isNew = !ch;
   const lang = ch ? ch.lang : (db.chapters.length ? db.chapters[db.chapters.length - 1].lang : 'en');
   const r = dialog(`<h3>${isNew ? 'Neues Kapitel' : 'Kapitel bearbeiten'}</h3>
     ${isNew ? `<label class="field">Sprache</label>
     <div class="seg" data-pick id="langseg">${Object.entries(LANGS).map(([k, v]) => `<button type="button" data-l="${k}" class="${k === lang ? 'on' : ''}">${v.flag} ${v.name}</button>`).join('')}</div>` : ''}
     <label class="field" style="margin-top:14px" for="chname">Name</label>
-    <input type="text" id="chname" value="${esc(ch?.name)}" placeholder="z. B. Unit 3 oder Unité 2" autocomplete="off" maxlength="40">
+    <input type="text" id="chname" value="${esc(ch?.name)}" placeholder="z. B. Unit 3 oder Unité 2" autocomplete="off" maxlength="60">
     <label class="field" style="margin-top:14px" for="chtest">📅 Vokabeltest am (freiwillig)</label>
     <input type="date" id="chtest" value="${esc(ch?.testDate)}" min="${dayKey()}">
     ${ch?.testDate ? `<button type="button" class="btn ghost" id="cleartest" style="min-height:40px;padding:0 4px">Testtermin entfernen</button>` : ''}
+    ${db.folders.length || !isNew ? folderSelect(ch ? ch.folderId : presetFolder) : ''}
     ${!isNew ? `<label class="row" style="margin-top:16px;gap:12px;font-weight:800"><input type="checkbox" id="charch" ${ch.archived ? 'checked' : ''} style="width:24px;height:24px;accent-color:var(--primary)"> Kapitel ist abgeschlossen (ins Archiv)</label>
     <button type="button" class="btn teal-soft block" id="chshare" style="margin-top:14px">📄 Kapitel als Datei teilen</button>` : ''}
     <div class="actions" style="justify-content:space-between">
@@ -588,8 +693,9 @@ async function chapterDialog(ch) {
   if (res === 'ok') {
     const name = $('#chname').value.trim();
     const testDate = $('#chtest').value || '';
+    const fsel = $('#fsel') ? $('#fsel').value : presetFolder;
     if (isNew) {
-      const nc = { id: uid(), name, lang: $('#langseg .on').dataset.l, testDate, archived: false, created: Date.now() };
+      const nc = { id: uid(), name, lang: $('#langseg .on').dataset.l, testDate, archived: false, created: Date.now(), folderId: await folderFromSelect(fsel) };
       db.chapters.push(nc);
       save();
       go('chapter', { id: nc.id });
@@ -597,6 +703,7 @@ async function chapterDialog(ch) {
       ch.name = name;
       ch.testDate = testDate;
       ch.archived = $('#charch').checked;
+      ch.folderId = await folderFromSelect(fsel);
       save();
       render();
     }
@@ -676,7 +783,7 @@ views.chapter = () => {
         ${speakBtn(`data-say="${c.id}"`, true)}
       </div>`).join('') : ''}</div>`}
   `;
-  $('#back').onclick = () => go('home');
+  $('#back').onclick = () => (folder(ch.folderId) ? go('folder', { id: ch.folderId }) : go('home'));
   $('#menu').onclick = () => chapterDialog(ch);
   const st = $('#settest');
   if (st) st.onclick = () => chapterDialog(ch);
@@ -2499,7 +2606,8 @@ async function sendChapter(ch) {
     <textarea readonly style="min-height:200px">${esc(text)}</textarea>
     <div class="actions"><button class="btn primary" value="ok">Fertig</button></div>`);
 }
-async function pasteChapterDialog() {
+async function pasteChapterDialog(presetFolder) {
+  if (typeof presetFolder !== 'string') presetFolder = state.view === 'folder' ? state.id : '';
   const p = dialog(`<h3>📥 Kapitel einfügen</h3>
     <p class="small muted">Nachricht in WhatsApp lange drücken → <strong>Kopieren</strong>. Dann hier einfügen:</p>
     <button type="button" class="btn teal block" id="pc-clip">📋 Aus der Zwischenablage einfügen</button>
@@ -2514,31 +2622,39 @@ async function pasteChapterDialog() {
   if ((await p) !== 'ok') return;
   let pack;
   try { pack = await decodeChapterCode($('#pc-text').value); } catch (e) { return toast('In diesem Text ist kein Kapitel-Code – bitte die ganze Nachricht kopieren'); }
-  if (pack.type === 'vokabel-paket') return importPaketDialog(pack);
+  if (pack.type === 'vokabel-paket') return importPaketDialog(pack, presetFolder);
   const exists = db.chapters.find((c) => c.source === pack.id);
   const ok = await dialog(`<h3>${LANGS[pack.lang].flag} ${esc(pack.name)}</h3>
     <p>${plural(pack.cards.length, 'Vokabel', 'Vokabeln')}${pack.testDate ? ` · 📅 Test am ${fmtDate(keyToTime(pack.testDate), { weekday: 'short', day: '2-digit', month: '2-digit' })}` : ''}</p>
     <p class="muted small">${exists ? 'Das Kapitel hast du schon – es werden nur neue Vokabeln ergänzt. Dein Lernstand bleibt erhalten.' : 'Das Kapitel wird neu angelegt.'}</p>
+    ${!exists && db.folders.length ? folderSelect(presetFolder) : ''}
     <div class="actions"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">Übernehmen</button></div>`);
   if (ok !== 'ok') return;
+  const fsel = $('#fsel') ? $('#fsel').value : presetFolder;
   const r = importPack(pack);
+  if (r.created) { r.chapter.folderId = await folderFromSelect(fsel); save(); }
   toast(r.created ? `🎉 „${pack.name}“ mit ${plural(r.added, 'Vokabel', 'Vokabeln')} übernommen` : r.added ? `${plural(r.added, 'neue Vokabel', 'neue Vokabeln')} ergänzt` : 'Schon alles da ✓');
   go('chapter', { id: r.chapter.id });
 }
 
-async function importPaketDialog(pkg) {
+async function importPaketDialog(pkg, presetFolder = '') {
   const total = pkg.chapters.reduce((n, c) => n + c.cards.length, 0);
-  const known = pkg.chapters.filter((c) => db.chapters.some((x) => x.source === c.id)).length;
+  const existing = pkg.chapters.map((c) => db.chapters.find((x) => x.source === c.id)).filter(Boolean);
+  const known = existing.length;
+  const prevFolder = (existing.find((c) => folder(c.folderId)) || {}).folderId || '';
   const ok = await dialog(`<h3>📦 ${esc(pkg.name || 'Kapitel-Paket')}</h3>
     <p>${plural(pkg.chapters.length, 'Kapitel', 'Kapitel')} · ${plural(total, 'Vokabel', 'Vokabeln')}</p>
     <ul class="small" style="margin:6px 0 0 18px;max-height:220px;overflow:auto;outline:none">${pkg.chapters.map((c) => `<li>${LANGS[c.lang].flag} ${esc(c.name)} <span class="muted">(${c.cards.length})</span></li>`).join('')}</ul>
     <p class="muted small" style="margin-top:8px">${known ? 'Vorhandene Kapitel werden nur um neue Vokabeln ergänzt – der Lernstand bleibt erhalten.' : 'Die Kapitel werden neu angelegt.'}</p>
+    ${known < pkg.chapters.length ? folderSelect(presetFolder || prevFolder) : ''}
     <div class="actions"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">Übernehmen</button></div>`);
   if (ok !== 'ok') return;
+  const fid = $('#fsel') ? await folderFromSelect($('#fsel').value) : '';
   let created = 0, added = 0;
-  pkg.chapters.forEach((c) => { const r = importPack({ ...c, type: 'vokabel-kapitel' }); if (r.created) created++; added += r.added; });
+  pkg.chapters.forEach((c) => { const r = importPack({ ...c, type: 'vokabel-kapitel' }); if (r.created) { created++; r.chapter.folderId = fid; } added += r.added; });
+  save();
   toast(added ? `🎉 ${plural(added, 'Vokabel', 'Vokabeln')} in ${plural(pkg.chapters.length, 'Kapitel', 'Kapiteln')} übernommen` : 'Schon alles da ✓');
-  go('home');
+  if (fid || prevFolder) go('folder', { id: fid || prevFolder }); else go('home');
 }
 
 /* ---------- Kapitel teilen ---------- */
@@ -2655,6 +2771,8 @@ async function importFile(file) {
       const chIds = new Set(db.chapters.map((c) => c.id));
       const cIds = new Set(db.cards.map((c) => c.id));
       d.chapters.forEach((c) => !chIds.has(c.id) && db.chapters.push(c));
+      const fIds = new Set(db.folders.map((f) => f.id));
+      (d.folders || []).forEach((f) => !fIds.has(f.id) && db.folders.push(f));
       d.cards.forEach((c) => !cIds.has(c.id) && db.cards.push(c));
       Object.entries(d.days || {}).forEach(([k, v]) => { if (!db.days[k]) db.days[k] = v; });
       db = migrate(db);
