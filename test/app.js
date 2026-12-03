@@ -17,7 +17,7 @@ const IMPRINT = null;
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '03.12.2026 e'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '03.12.2026 f'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -2361,9 +2361,37 @@ async function addRecipient() {
   render();
 }
 
+// Ziel-Kapitel eines Codes: gleiche Kapitel-ID oder ein Kapitel, in dem diese ID schon aufgegangen ist
+function packTarget(id) {
+  if (!id) return null;
+  return db.chapters.find((c) => c.source === id) || db.chapters.find((c) => (c.merged || []).includes(id)) || null;
+}
+// Zusammenlegen: Code mit "replaces" übernimmt vorhandene Kapitel samt Lernstand (Fächer, Termine, Ordner)
+function mergeReplaced(pack) {
+  const olds = (pack.replaces || []).map((id) => db.chapters.find((c) => c.source === id && c.lang === pack.lang)).filter(Boolean);
+  if (!olds.length) return null;
+  let ch = packTarget(pack.id);
+  if (!ch) { ch = olds.shift(); ch.merged = [...new Set([...(ch.merged || []), ch.source])]; ch.source = pack.id; ch.name = pack.name || ch.name; }
+  const keep = new Map(cardsOf(ch.id).map((c) => [c.foreign.trim().toLowerCase(), c]));
+  olds.filter((o) => o !== ch).forEach((o) => {
+    cardsOf(o.id).forEach((c) => {
+      const k = c.foreign.trim().toLowerCase(), d = keep.get(k);
+      if (d && (d.box || 0) >= (c.box || 0)) { db.cards = db.cards.filter((x) => x !== c); return; }
+      if (d) db.cards = db.cards.filter((x) => x !== d);
+      c.chapterId = ch.id; keep.set(k, c);
+    });
+    if (!ch.testDate && o.testDate) ch.testDate = o.testDate;
+    if (!ch.folderId && o.folderId) ch.folderId = o.folderId;
+    ch.merged = [...new Set([...(ch.merged || []), o.source, ...(o.merged || [])])];
+    db.chapters = db.chapters.filter((x) => x !== o);
+  });
+  return ch;
+}
+
 function importPack(pack) {
   if (!pack || !LANGS[pack.lang] || !Array.isArray(pack.cards)) throw new Error('format');
-  let ch = pack.id ? db.chapters.find((c) => c.source === pack.id) : null;
+  const mergedInto = mergeReplaced(pack);
+  let ch = mergedInto || packTarget(pack.id);
   let created = false;
   if (!ch) {
     ch = { id: uid(), name: pack.name || 'Neues Kapitel', lang: pack.lang, testDate: '', archived: false, created: Date.now(), source: pack.id || '' };
@@ -2623,7 +2651,7 @@ async function pasteChapterDialog(presetFolder) {
   let pack;
   try { pack = await decodeChapterCode($('#pc-text').value); } catch (e) { return toast('In diesem Text ist kein Kapitel-Code – bitte die ganze Nachricht kopieren'); }
   if (pack.type === 'vokabel-paket') return importPaketDialog(pack, presetFolder);
-  const exists = db.chapters.find((c) => c.source === pack.id);
+  const exists = packTarget(pack.id);
   const ok = await dialog(`<h3>${LANGS[pack.lang].flag} ${esc(pack.name)}</h3>
     <p>${plural(pack.cards.length, 'Vokabel', 'Vokabeln')}${pack.testDate ? ` · 📅 Test am ${fmtDate(keyToTime(pack.testDate), { weekday: 'short', day: '2-digit', month: '2-digit' })}` : ''}</p>
     <p class="muted small">${exists ? 'Das Kapitel hast du schon – es werden nur neue Vokabeln ergänzt. Dein Lernstand bleibt erhalten.' : 'Das Kapitel wird neu angelegt.'}</p>
@@ -2639,13 +2667,14 @@ async function pasteChapterDialog(presetFolder) {
 
 async function importPaketDialog(pkg, presetFolder = '') {
   const total = pkg.chapters.reduce((n, c) => n + c.cards.length, 0);
-  const existing = pkg.chapters.map((c) => db.chapters.find((x) => x.source === c.id)).filter(Boolean);
+  const existing = pkg.chapters.map((c) => packTarget(c.id) || (c.replaces || []).map((id) => packTarget(id)).find(Boolean)).filter(Boolean);
+  const merging = pkg.chapters.some((c) => (c.replaces || []).some((id) => db.chapters.some((x) => x.source === id)));
   const known = existing.length;
   const prevFolder = (existing.find((c) => folder(c.folderId)) || {}).folderId || '';
   const ok = await dialog(`<h3>📦 ${esc(pkg.name || 'Kapitel-Paket')}</h3>
     <p>${plural(pkg.chapters.length, 'Kapitel', 'Kapitel')} · ${plural(total, 'Vokabel', 'Vokabeln')}</p>
     <ul class="small" style="margin:6px 0 0 18px;max-height:220px;overflow:auto;outline:none">${pkg.chapters.map((c) => `<li>${LANGS[c.lang].flag} ${esc(c.name)} <span class="muted">(${c.cards.length})</span></li>`).join('')}</ul>
-    <p class="muted small" style="margin-top:8px">${known ? 'Vorhandene Kapitel werden nur um neue Vokabeln ergänzt – der Lernstand bleibt erhalten.' : 'Die Kapitel werden neu angelegt.'}</p>
+    <p class="muted small" style="margin-top:8px">${merging ? 'Kleine Kapitel werden zusammengelegt – der Lernstand (Fächer, Testtermine, Ordner) bleibt erhalten.' : known ? 'Vorhandene Kapitel werden nur um neue Vokabeln ergänzt – der Lernstand bleibt erhalten.' : 'Die Kapitel werden neu angelegt.'}</p>
     ${known < pkg.chapters.length ? folderSelect(presetFolder || prevFolder) : ''}
     <div class="actions"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">Übernehmen</button></div>`);
   if (ok !== 'ok') return;
