@@ -17,7 +17,7 @@ const IMPRINT = null;
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '03.12.2026 a'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '03.12.2026 b'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -235,8 +235,18 @@ function checkMeaning(input, answer) {
   const g = [given, given.replace(ARTICLES, ''), given.replace(/^sich /, '')].map(foldGerman);
   const allowed = (len) => (len <= 5 ? 0 : len <= 8 ? 1 : 2); // kurze Wörter: keine Tippfehler (Haus ≠ Maus)
   if (opts.some((o) => g.some((x) => x === o || lev(x, o) <= allowed(o.length)))) return 'spelling';
+  // Großzügig bei der Bedeutung: Ein inhaltliches Wort aus der Lösung genügt
+  // (z. B. „yourself“ = „dich/dir (selbst)“ → „du selbst“, „dir“ oder „selbst“ sind richtig).
+  const words = (t) => foldGerman(t.toLowerCase().replace(/[()/;,.!?…„“"]/g, ' ')).split(/\s+/).filter((w) => w && !MEANING_FILLERS.has(w));
+  const want = new Set(words(answer)), have = words(input);
+  if (have.some((w) => want.has(w) || [...want].some((o) => o.length >= 6 && lev(w, o) <= allowed(o.length)))) return 'spelling';
   return 'wrong';
 }
+// Füllwörter, die allein nicht als „Bedeutung gewusst“ zählen (bereits umlautbereinigt, siehe foldGerman)
+const MEANING_FILLERS = new Set(['der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'einer', 'einem', 'einen', 'eines',
+  'sich', 'etw', 'etwas', 'jdn', 'jdm', 'jds', 'jemand', 'jemanden', 'jemandem', 'haben', 'sein', 'werden', 'machen',
+  'zu', 'zum', 'zur', 'mit', 'von', 'vor', 'fur', 'in', 'im', 'an', 'am', 'auf', 'um', 'bei', 'nach', 'aus', 'und', 'oder',
+  'nicht', 'man', 'es', 'hier', 'auch', 'z', 'b', 'bzw', 'pl', 'adj', 'fam', 'inf']);
 
 /* ---------- UI-Helfer ---------- */
 const app = $('#app');
