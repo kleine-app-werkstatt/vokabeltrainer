@@ -17,7 +17,7 @@ const IMPRINT = null;
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '03.12.2026 b'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '03.12.2026 c'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -706,9 +706,9 @@ async function editCard(ch, card) {
   const isNew = !card;
   const r = await dialog(`<h3>${isNew ? 'Neue Vokabel' : 'Vokabel bearbeiten'}</h3>
     <label class="field" for="vf">${L.flag} ${L.name}</label>
-    <input type="text" id="vf" value="${esc(card?.foreign)}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="growwrap" data-value="${esc(card?.foreign)}"><textarea rows="1" id="vf" class="wrapfield" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">${esc(card?.foreign)}</textarea></div>
     <label class="field" style="margin-top:12px" for="vg">🇩🇪 Deutsch</label>
-    <input type="text" id="vg" value="${esc(card?.german)}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="growwrap" data-value="${esc(card?.german)}"><textarea rows="1" id="vg" class="wrapfield" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">${esc(card?.german)}</textarea></div>
     <p class="muted tiny" style="margin-top:8px">Mehrere richtige Antworten mit Komma trennen, z. B. „groß, riesig“.</p>
     <details ${card?.example ? 'open' : ''} style="margin-top:6px"><summary class="small" style="font-weight:800;cursor:pointer;color:var(--purple)">📝 Beispielsatz für den Lückentext (freiwillig)</summary>
       <input type="text" id="vex" value="${esc(card?.example)}" placeholder="z. B. Can I [borrow] your pen?" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="margin-top:8px">
@@ -1329,20 +1329,21 @@ async function readTableRows(canvas, tbl, worker, isCancelled) {
   return tableRows({ blocks: [{ paragraphs: [{ lines: [{ words }] }] }] }, tbl) || [];
 }
 
-// Mehrzeilige Anzeige langer Einträge: Feld wächst mit dem Text; Enter springt ins nächste Feld statt umzubrechen
-function autoGrow(el) {
-  el.style.height = 'auto';
-  el.style.height = el.scrollHeight + 2 + 'px';
-  if (!el.dataset.enterBound) {
-    el.dataset.enterBound = '1';
-    el.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter') return;
-      e.preventDefault();
-      const all = $$('textarea.wrapfield'), i = all.indexOf(el);
-      if (all[i + 1]) all[i + 1].focus(); else el.blur();
-    });
-  }
-}
+// Mehrzeilige Anzeige langer Einträge ohne Höhenmessung (auch iPhone/Safari): Die Hülle .growwrap trägt den Text
+// unsichtbar ein zweites Mal (CSS ::after) und gibt so die Höhe vor. Enter springt ins nächste Feld statt umzubrechen.
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (!t.classList || !t.classList.contains('wrapfield')) return;
+  if (/\n/.test(t.value)) t.value = t.value.replace(/\s*\n+\s*/g, ' '); // Vokabeln bleiben einzeilig, Umbruch nur optisch
+  if (t.parentElement) t.parentElement.dataset.value = t.value;
+}, true);
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (e.key !== 'Enter' || !t.classList || !t.classList.contains('wrapfield')) return;
+  e.preventDefault();
+  const all = $$('textarea.wrapfield'), i = all.indexOf(t);
+  if (all[i + 1]) all[i + 1].focus(); else t.blur();
+});
 
 /* ---------- Fotoprüfung ---------- */
 // Grenzwerte aus Tests mit echten Buchfotos: Schärfe < 200 (Laplace-Varianz, 1000 px) → deutlich weniger erkannt;
@@ -1564,8 +1565,8 @@ views.review = () => {
       <div id="rows">${rows.map((r, i) => `<div class="revrow ${r.on ? '' : 'off'}" data-i="${i}">
           <input type="checkbox" ${r.on ? 'checked' : ''} aria-label="Übernehmen">
           <div class="inputs">
-            <textarea rows="1" data-k="f" class="wrapfield ${r.on && r.uf ? 'unsure' : ''}" placeholder="${L.flag} ${L.name}" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">${esc(r.f)}</textarea>
-            <textarea rows="1" data-k="g" class="wrapfield ${r.on && r.ug ? 'unsure' : ''}" placeholder="🇩🇪 Deutsch" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">${esc(r.g)}</textarea>
+            <div class="growwrap" data-value="${esc(r.f)}"><textarea rows="1" data-k="f" class="wrapfield ${r.on && r.uf ? 'unsure' : ''}" placeholder="${L.flag} ${L.name}" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">${esc(r.f)}</textarea></div>
+            <div class="growwrap" data-value="${esc(r.g)}"><textarea rows="1" data-k="g" class="wrapfield ${r.on && r.ug ? 'unsure' : ''}" placeholder="🇩🇪 Deutsch" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">${esc(r.g)}</textarea></div>
             ${r.ex ? `<div class="tiny muted">📝 Beispielsatz: ${esc(r.ex)} <button type="button" class="linkbtn" data-noex>entfernen</button></div>` : ''}
           </div>
           <button class="del" data-del aria-label="Zeile entfernen">✕</button>
@@ -1591,10 +1592,8 @@ views.review = () => {
       const r = rows[+el.dataset.i];
       const cb = el.querySelector('input[type=checkbox]');
       cb.onchange = () => { r.on = cb.checked; el.classList.toggle('off', !r.on); upd(); };
-      el.querySelectorAll('[data-k]').forEach((inp) => autoGrow(inp));
       el.querySelectorAll('[data-k]').forEach((inp) => (inp.oninput = () => {
         if (/\n/.test(inp.value)) inp.value = inp.value.replace(/\s*\n+\s*/g, ' '); // Vokabeln bleiben einzeilig, Umbruch nur optisch
-        autoGrow(inp);
         r[inp.dataset.k] = inp.value;
         r['u' + inp.dataset.k] = false;
         inp.classList.remove('unsure');
