@@ -17,7 +17,7 @@ const IMPRINT = null;
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '03.12.2026 f'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '03.12.2026 g'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -643,12 +643,14 @@ views.folder = () => {
     ${due.length ? `<button class="btn primary big block" id="f-learn" style="margin-bottom:14px">🚀 ${due.length} fällige lernen</button>` : ''}
     ${active.length ? `<div class="tiles">${active.map(chapterTile).join('')}</div>` : `<div class="card center"><div style="font-size:46px">📂</div><p><strong>Der Ordner ist noch leer.</strong></p><p class="muted small">Verschiebe vorhandene Kapitel hierher oder leg ein neues an.</p></div>`}
     <button class="btn block" id="f-move" style="margin-top:22px">📂 Kapitel hierher verschieben</button>
+    <button class="btn block" id="f-merge" style="margin-top:10px">🔗 Kapitel zusammenlegen</button>
     <div class="grid2" style="margin-top:12px"><button class="btn" id="f-new">+ Neues Kapitel</button><button class="btn teal-soft" id="f-paste">📥 Kapitel einfügen</button></div>
     ${archived.length ? `<details class="archive" style="margin-top:14px"><summary>📦 Abgeschlossene Kapitel (${archived.length}) ›</summary><div class="tiles">${archived.map(chapterTile).join('')}</div></details>` : ''}`;
   $('#back').onclick = () => go('home');
   $('#menu').onclick = async () => { await folderDialog(f); if (folder(f.id)) render(); };
   $$('[data-ch]').forEach((b) => (b.onclick = () => go('chapter', { id: b.dataset.ch })));
   $('#f-move').onclick = () => moveChaptersDialog(f);
+  $('#f-merge').onclick = () => mergeChaptersDialog(null, chaptersIn(f.id));
   $('#f-new').onclick = () => chapterDialog(null, f.id);
   $('#f-paste').onclick = () => pasteChapterDialog(f.id);
   const fl = $('#f-learn');
@@ -679,7 +681,8 @@ async function chapterDialog(ch, presetFolder = '') {
     ${ch?.testDate ? `<button type="button" class="btn ghost" id="cleartest" style="min-height:40px;padding:0 4px">Testtermin entfernen</button>` : ''}
     ${db.folders.length || !isNew ? folderSelect(ch ? ch.folderId : presetFolder) : ''}
     ${!isNew ? `<label class="row" style="margin-top:16px;gap:12px;font-weight:800"><input type="checkbox" id="charch" ${ch.archived ? 'checked' : ''} style="width:24px;height:24px;accent-color:var(--primary)"> Kapitel ist abgeschlossen (ins Archiv)</label>
-    <button type="button" class="btn teal-soft block" id="chshare" style="margin-top:14px">📄 Kapitel als Datei teilen</button>` : ''}
+    <button type="button" class="btn teal-soft block" id="chshare" style="margin-top:14px">📄 Kapitel als Datei teilen</button>
+    <button class="btn block" value="merge" style="margin-top:10px">🔗 Mit anderen Kapiteln zusammenlegen</button>` : ''}
     <div class="actions" style="justify-content:space-between">
       ${isNew ? '<span></span>' : '<button class="btn danger" value="delete">Löschen</button>'}
       <span class="row"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">${isNew ? 'Anlegen' : 'Speichern'}</button></span>
@@ -707,6 +710,8 @@ async function chapterDialog(ch, presetFolder = '') {
       save();
       render();
     }
+  } else if (res === 'merge') {
+    mergeChaptersDialog(ch);
   } else if (res === 'delete') {
     const n = cardsOf(ch.id).length;
     if (await confirmDlg('Kapitel wirklich löschen?', `„${ch.name}“ und ${plural(n, 'Vokabel', 'Vokabeln')} werden für immer gelöscht. Tipp: Statt löschen kannst du das Kapitel auch als „abgeschlossen“ markieren.`)) {
@@ -2372,6 +2377,10 @@ function mergeReplaced(pack) {
   if (!olds.length) return null;
   let ch = packTarget(pack.id);
   if (!ch) { ch = olds.shift(); ch.merged = [...new Set([...(ch.merged || []), ch.source])]; ch.source = pack.id; ch.name = pack.name || ch.name; }
+  return mergeInto(ch, olds);
+}
+// Vokabeln anderer Kapitel samt Lernstand in ch umhängen; doppelte Wörter: das weiter gelernte bleibt
+function mergeInto(ch, olds) {
   const keep = new Map(cardsOf(ch.id).map((c) => [c.foreign.trim().toLowerCase(), c]));
   olds.filter((o) => o !== ch).forEach((o) => {
     cardsOf(o.id).forEach((c) => {
@@ -2380,12 +2389,54 @@ function mergeReplaced(pack) {
       if (d) db.cards = db.cards.filter((x) => x !== d);
       c.chapterId = ch.id; keep.set(k, c);
     });
-    if (!ch.testDate && o.testDate) ch.testDate = o.testDate;
+    // Testtermin: der nächste anstehende gewinnt
+    if (o.testDate && o.testDate >= dayKey() && (!ch.testDate || ch.testDate < dayKey() || o.testDate < ch.testDate)) ch.testDate = o.testDate;
     if (!ch.folderId && o.folderId) ch.folderId = o.folderId;
-    ch.merged = [...new Set([...(ch.merged || []), o.source, ...(o.merged || [])])];
+    if (!o.archived) ch.archived = false;
+    ch.merged = [...new Set([...(ch.merged || []), o.source, ...(o.merged || [])])].filter(Boolean);
     db.chapters = db.chapters.filter((x) => x !== o);
   });
   return ch;
+}
+// Name des zusammengelegten Kapitels: „M_01 Action UK!“ + „M_01 Check-out“ → „M_01 Action UK!, Check-out“
+function mergedName(chs) {
+  const first = chs[0].name.trim(), pre = (first.match(/^\S+\s/) || [''])[0];
+  return [first, ...chs.slice(1).map((c) => { const n = c.name.trim(); return pre && n.startsWith(pre) && n.length > pre.length ? n.slice(pre.length) : n; })].join(', ');
+}
+async function mergeChaptersDialog(base, pool) {
+  const cand = (base ? db.chapters.filter((c) => c !== base && c.lang === base.lang) : pool).slice()
+    .sort((a, b) => (base ? ((a.folderId === base.folderId ? 0 : 1) - (b.folderId === base.folderId ? 0 : 1)) : 0) || byName(a, b));
+  if (!cand.length || (!base && cand.length < 2)) return toast('Es gibt kein passendes Kapitel zum Zusammenlegen');
+  const preview = () => {
+    const sel = cand.filter((c) => $(`[data-mg="${c.id}"]`)?.checked);
+    const chs = base ? [base, ...sel] : sel;
+    const langs = new Set(chs.map((c) => c.lang));
+    const el = $('#mg-name'); if (!el) return;
+    el.innerHTML = chs.length < 2 ? '<span class="muted">Wähle mindestens ${base ? 1 : 2} Kapitel aus.</span>'
+      : langs.size > 1 ? '<span style="color:var(--red,#e11d48)">Nur Kapitel derselben Sprache lassen sich zusammenlegen.</span>'
+      : `Neuer Name: <strong>${esc(mergedName(chs))}</strong> · ${plural(chs.reduce((n, c) => n + cardsOf(c.id).length, 0), 'Vokabel', 'Vokabeln')}`;
+  };
+  const p = dialog(`<h3>🔗 Kapitel zusammenlegen</h3>
+    <p class="small" style="margin:0 0 8px">${base ? `Welche Kapitel sollen in „${esc(base.name)}“ aufgehen?` : 'Welche Kapitel sollen zu einem werden?'} Lernstand und Testtermine bleiben erhalten.</p>
+    <div style="max-height:34vh;overflow:auto;outline:none;border-top:2px solid var(--line);padding-top:6px">${cand.map((c) => `<label class="row" style="gap:12px;padding:7px 0;font-weight:700"><input type="checkbox" data-mg="${c.id}" style="width:24px;height:24px;flex:none;accent-color:var(--primary)"><span class="grow">${LANGS[c.lang].flag} ${esc(c.name)} <span class="muted tiny">(${cardsOf(c.id).length})</span></span></label>`).join('')}</div>
+    <p class="small" id="mg-name" style="margin:10px 0 0"></p>
+    <div class="actions"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">Zusammenlegen</button></div>`,
+  () => {
+    const sel = cand.filter((c) => $(`[data-mg="${c.id}"]`).checked), chs = base ? [base, ...sel] : sel;
+    if (chs.length < 2) { toast('Bitte Kapitel auswählen'); return false; }
+    if (new Set(chs.map((c) => c.lang)).size > 1) { toast('Nur Kapitel derselben Sprache'); return false; }
+  });
+  $$('[data-mg]').forEach((x) => (x.onchange = preview));
+  preview();
+  if ((await p) !== 'ok') return;
+  const sel = cand.filter((c) => $(`[data-mg="${c.id}"]`).checked);
+  const chs = base ? [base, ...sel] : sel;
+  const name = mergedName(chs);
+  const target = mergeInto(chs[0], chs.slice(1));
+  target.name = name;
+  save();
+  toast(`🔗 ${plural(chs.length, 'Kapitel', 'Kapitel')} zusammengelegt`);
+  go('chapter', { id: target.id });
 }
 
 function importPack(pack) {
