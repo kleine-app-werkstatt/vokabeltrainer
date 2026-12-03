@@ -33,7 +33,7 @@ Antworten an den Nutzer auf Deutsch, kurz und Schritt für Schritt.
   eigener Karteikasten (`db.verbs`), „be“ verlangt was/were. Past Progressive bewusst nicht (regelmäßig: was/were + -ing).
 - Anonymer Zähler „erster Start“ (GoatCounter, Bild-Pixel beim Abschluss des Einrichtens; bewusst KEIN Merker auf
   dem Gerät, damit keine Einwilligung nach TDDDG nötig ist) ist eingerichtet:
-  `COUNTER_CODE` = kleine-app-werkstatt (Konto kleine-app-werkstatt.goatcounter.com angelegt), in test/ aktiv, Echtversion erst nach „übernehmen“.
+  `COUNTER_CODE` = kleine-app-werkstatt (Konto kleine-app-werkstatt.goatcounter.com angelegt), in Test- und Echtversion aktiv (seit 03.12.2026).
   `IMPRINT` (Impressum) ebenfalls leer; Abschnitt „Datenschutz & Impressum“ unter Mein Bereich.
 - Kapitel senden (Vater → Kinder): Kapitel als Text-Code `VT1:` (deflate-raw + Base64url, Fallback `VT0:`) per Teilen-Menü/WhatsApp;
   Kind kopiert Nachricht → „📥 Kapitel einfügen“. Kapitel-ID (`source`) bleibt gleich → erneutes Senden ergänzt nur neue Wörter,

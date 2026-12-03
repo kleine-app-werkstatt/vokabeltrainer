@@ -7,10 +7,17 @@
    angepasst an eingetragene Testtermine.
    ========================================================= */
 
+// Anonymer Zähler für den ersten Start (GoatCounter). Leer = ausgeschaltet.
+// Zum Einschalten die GoatCounter-Kennung eintragen, z. B. 'kleine-app-werkstatt' (→ kleine-app-werkstatt.goatcounter.com).
+const COUNTER_CODE = 'kleine-app-werkstatt';
+// Impressum: erst ausfüllen, wenn die App über die Familie hinaus geteilt wird. null = nicht anzeigen.
+// Beispiel: { name: 'Vorname Nachname', address: 'Straße Nr., PLZ Ort', email: 'kontakt@…' }
+const IMPRINT = null;
+
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '25.11.2026 f'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '03.12.2026 b'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -228,8 +235,18 @@ function checkMeaning(input, answer) {
   const g = [given, given.replace(ARTICLES, ''), given.replace(/^sich /, '')].map(foldGerman);
   const allowed = (len) => (len <= 5 ? 0 : len <= 8 ? 1 : 2); // kurze Wörter: keine Tippfehler (Haus ≠ Maus)
   if (opts.some((o) => g.some((x) => x === o || lev(x, o) <= allowed(o.length)))) return 'spelling';
+  // Großzügig bei der Bedeutung: Ein inhaltliches Wort aus der Lösung genügt
+  // (z. B. „yourself“ = „dich/dir (selbst)“ → „du selbst“, „dir“ oder „selbst“ sind richtig).
+  const words = (t) => foldGerman(t.toLowerCase().replace(/[()/;,.!?…„“"]/g, ' ')).split(/\s+/).filter((w) => w && !MEANING_FILLERS.has(w));
+  const want = new Set(words(answer)), have = words(input);
+  if (have.some((w) => want.has(w) || [...want].some((o) => o.length >= 6 && lev(w, o) <= allowed(o.length)))) return 'spelling';
   return 'wrong';
 }
+// Füllwörter, die allein nicht als „Bedeutung gewusst“ zählen (bereits umlautbereinigt, siehe foldGerman)
+const MEANING_FILLERS = new Set(['der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'einer', 'einem', 'einen', 'eines',
+  'sich', 'etw', 'etwas', 'jdn', 'jdm', 'jds', 'jemand', 'jemanden', 'jemandem', 'haben', 'sein', 'werden', 'machen',
+  'zu', 'zum', 'zur', 'mit', 'von', 'vor', 'fur', 'in', 'im', 'an', 'am', 'auf', 'um', 'bei', 'nach', 'aus', 'und', 'oder',
+  'nicht', 'man', 'es', 'hier', 'auch', 'z', 'b', 'bzw', 'pl', 'adj', 'fam', 'inf']);
 
 /* ---------- UI-Helfer ---------- */
 const app = $('#app');
@@ -427,6 +444,7 @@ views.onboarding = () => {
     if (!n) { $('#pname').focus(); return toast('Bitte gib deinen Namen ein'); }
     db.profile = { name: n, avatar };
     save();
+    countFirstStart();
     go('home');
   };
   $('#restore').onclick = () => $('#impfile').click();
@@ -498,6 +516,7 @@ views.home = () => {
       <p><strong>Los geht's mit deinem ersten Kapitel!</strong></p>
       <p class="muted small">Leg ein Kapitel an – danach fotografierst du einfach die Vokabelseite aus deinem Schulbuch.</p>
       <button class="btn primary big block" id="new-ch-hero">+ Erstes Kapitel anlegen</button>
+      <button class="btn teal-soft block" style="margin-top:12px" id="paste-ch">📥 Kapitel aus einer Nachricht einfügen</button>
     </div>`}
     ${banners.join('')}
     ${tests.length ? `<h2>📅 Deine Tests</h2><div class="tests">${tests.map(({ c, t }) => `
@@ -513,12 +532,14 @@ views.home = () => {
       return list.length ? `<h2>${LANGS[l].flag} ${LANGS[l].name}</h2><div class="tiles">${list.map(tile).join('')}</div>` : '';
     }).join('') : ''}
     ${verbTile()}
-    ${db.cards.length || db.chapters.length ? `<button class="btn block" style="margin-top:22px" id="new-ch">+ Neues Kapitel</button>` : ''}
+    ${db.cards.length || db.chapters.length ? `<div class="grid2" style="margin-top:22px"><button class="btn" id="new-ch">+ Neues Kapitel</button><button class="btn teal-soft" id="paste-ch">📥 Kapitel einfügen</button></div>` : ''}
     ${archived.length ? `<details class="archive" style="margin-top:14px"><summary>📦 Abgeschlossene Kapitel (${archived.length}) ›</summary><div class="tiles">${archived.map(tile).join('')}</div>
       <p class="muted tiny" style="margin-top:8px">Die Wörter daraus kommen trotzdem ab und zu zur Wiederholung dran.</p></details>` : ''}
   `;
   $('#me').onclick = () => go('me');
   ['#new-ch', '#new-ch-hero'].forEach((id) => { const b = $(id); if (b) b.onclick = () => chapterDialog(); });
+  const pc = $('#paste-ch');
+  if (pc) pc.onclick = pasteChapterDialog;
   $$('[data-ch]').forEach((b) => (b.onclick = () => go('chapter', { id: b.dataset.ch })));
   const ld = $('#learn-due');
   if (ld) ld.onclick = () => startSession(pickDue(db.cards), 'Fällige Vokabeln');
@@ -553,7 +574,7 @@ async function chapterDialog(ch) {
     <input type="date" id="chtest" value="${esc(ch?.testDate)}" min="${dayKey()}">
     ${ch?.testDate ? `<button type="button" class="btn ghost" id="cleartest" style="min-height:40px;padding:0 4px">Testtermin entfernen</button>` : ''}
     ${!isNew ? `<label class="row" style="margin-top:16px;gap:12px;font-weight:800"><input type="checkbox" id="charch" ${ch.archived ? 'checked' : ''} style="width:24px;height:24px;accent-color:var(--primary)"> Kapitel ist abgeschlossen (ins Archiv)</label>
-    <button type="button" class="btn teal-soft block" id="chshare" style="margin-top:14px">📤 Kapitel teilen (z. B. mit Geschwistern)</button>` : ''}
+    <button type="button" class="btn teal-soft block" id="chshare" style="margin-top:14px">📄 Kapitel als Datei teilen</button>` : ''}
     <div class="actions" style="justify-content:space-between">
       ${isNew ? '<span></span>' : '<button class="btn danger" value="delete">Löschen</button>'}
       <span class="row"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">${isNew ? 'Anlegen' : 'Speichern'}</button></span>
@@ -638,6 +659,7 @@ views.chapter = () => {
       </div>
       ${clozeCards(cs).length < 3 ? `<p class="muted tiny" style="margin:10px 0 0">Für den Lückentext braucht es Beispielsätze. Stehen im Buch Beispielsätze neben den Vokabeln, übernimmt die App sie beim Fotografieren automatisch. Du kannst sie auch bei jeder Vokabel selbst eintragen (Vokabel antippen).</p>` : ''}
     </div>
+    <button class="btn teal-soft block" id="ch-send" style="margin-top:14px">📤 Kapitel senden (z. B. per WhatsApp)</button>
     <h2>Weitere Vokabeln hinzufügen</h2>
     <div class="stack">
       <button class="btn teal big block" id="scan">📷 Nächste Seite fotografieren</button>
@@ -663,6 +685,7 @@ views.chapter = () => {
     $('#l-all').onclick = () => startSession(shuffle(cs), ch.name, true);
     $('#l-prob').onclick = () => startSession(shuffle(probs), `${ch.name} – Schwierige`, true);
     $('#ex-test').onclick = () => startExam(ch, 'test');
+    $('#ch-send').onclick = () => sendChapter(ch);
     $('#ex-cloze').onclick = () => startExam(ch, 'cloze');
   }
   $('#scan').onclick = () => $('#file').click();
@@ -791,7 +814,8 @@ async function prepareImage(file, crop) {
     const d = ctx.getImageData(0, 0, c.width, c.height);
     const p = d.data;
     for (let i = 0; i < p.length; i += 4) {
-      let g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+      // dunkelster Farbkanal: farbige Linien (orange) und farbige Schrift heben sich so deutlich vom Papier ab
+      let g = Math.min(p[i], p[i + 1], p[i + 2]);
       g = Math.max(0, Math.min(255, (g - 128) * 1.35 + 128));
       p[i] = p[i + 1] = p[i + 2] = g;
     }
@@ -981,6 +1005,30 @@ function analyzeTable(canvas) {
     if (cuts.length < 3 && cuts.every((x) => Math.abs(x - c.x) > span * 0.12)) cuts.push(c.x);
   }
   cuts.sort((a, b) => a - b);
+  if (lines.length >= 3 && cuts.length) {
+    const fill = () => {
+      const edgesX = [Math.max(0, tx0), ...cuts, Math.min(W, tx1)];
+      return edgesX.slice(0, -1).map((xa, k) => {
+        const xb = edgesX[k + 1], m = Math.round((xb - xa) * 0.08);
+        let filled = 0, bands = 0;
+        for (let li = 0; li < lines.length - 1; li++) {
+          const ya = Math.round(lines[li].mean + 4), yb = Math.round(lines[li + 1].mean - 4);
+          if (yb - ya < 6) continue;
+          bands++;
+          let ink = 0;
+          for (let y = ya; y < yb; y += 2) for (let x = xa + m; x < xb - m; x += 2) ink += D[y * W + x];
+          if (ink > ((yb - ya) * (xb - xa - 2 * m)) / 4 * 0.004) filled++;
+        }
+        return bands ? filled / bands : 1;
+      });
+    };
+    for (let guard = 0; guard < 3 && cuts.length; guard++) {
+      const f = fill(), mx = Math.max(...f);
+      const k = f.findIndex((v, i) => i >= 1 && v < mx * 0.4);
+      if (k < 1) break;
+      cuts.splice(k - 1, 1); // Grenze links der Scheinspalte entfernen
+    }
+  }
   // Beleuchtung ausgleichen (Schatten auf der Seite): Helligkeit relativ zur Umgebung
   const gn = new Uint8Array(N);
   const Rf = R * 3;
@@ -1043,6 +1091,29 @@ function tableRegion(tbl) {
   return reg.w * reg.h < 0.9 ? reg : null; // nur zuschneiden, wenn es wirklich kleiner wird
 }
 
+// Alle Tabellen einer Seite (Anteile 0–1): Folgen gleichmäßig verteilter Linien, getrennt durch Kästen/Bilder
+function tableGroups(tbl) {
+  const ls = tbl.lines;
+  if (ls.length < 3) return [];
+  const gaps = ls.slice(1).map((l, i) => l.mean - ls[i].mean).sort((a, b) => a - b);
+  const med = gaps[gaps.length >> 1];
+  const groups = [];
+  let cur = [ls[0]];
+  for (let i = 1; i < ls.length; i++) {
+    if (ls[i].mean - ls[i - 1].mean > med * 4.2) { groups.push(cur); cur = []; }
+    cur.push(ls[i]);
+  }
+  groups.push(cur);
+  const maxLen = Math.max(...ls.map((l) => l.x1 - l.x0));
+  return groups
+    .filter((g) => g.length >= 3 && g.some((l) => l.x1 - l.x0 > maxLen * 0.6))
+    .map((g) => {
+      const y0 = Math.max(0, g[0].mean - med * 1.1), y1 = Math.min(tbl.H, g[g.length - 1].mean + med * 1.1);
+      const x0 = Math.max(0, Math.min(...g.map((l) => l.x0)) - tbl.W * 0.02), x1 = Math.min(tbl.W, Math.max(...g.map((l) => l.x1)) + tbl.W * 0.02);
+      return { x0: x0 / tbl.W, y0: y0 / tbl.H, w: (x1 - x0) / tbl.W, h: (y1 - y0) / tbl.H };
+    });
+}
+
 // Wörter der Texterkennung in Tabellenzeilen und -spalten einsortieren
 function tableRows(data, tbl) {
   const words = [];
@@ -1052,7 +1123,9 @@ function tableRows(data, tbl) {
     const dots = /^(\.{2,}|…)$/.test(t); // „the … the“, „je … desto“
     const hasLetter = /\p{L}/u.test(t), twoLetters = /\p{L}{2}/u.test(t);
     const okConf = w.confidence >= 35 || (w.confidence >= 15 && /\p{L}{4}/u.test(t));
-    const keep = dots || (hasLetter && (twoLetters || w.confidence >= 80) && okConf);
+    // Unsichere Kurz-Schnipsel (z. B. „SE“, „ee“ von Linienresten) weglassen
+    const crumb = (/^[A-ZÄÖÜ]{1,3}[.,;:]?$/.test(t) && w.confidence < 75) || (/^[a-zäöü]{1,2}[.,;:]?$/.test(t) && w.confidence < 55);
+    const keep = dots || (hasLetter && (twoLetters || w.confidence >= 80) && okConf && !crumb);
     if (!keep) continue; // Linienreste, Bildrauschen
     words.push(w);
   }
@@ -1191,10 +1264,147 @@ function buildRows(lines) {
 // Überschriften, Seitenzahlen o. Ä. nicht vorab anhaken
 function looksLikeJunk(f, g) {
   if (!f || !g) return true;
+  if (/^[A-ZÄÖÜ\s.,]{1,4}$/.test(g.trim())) return true; // nur ein Kürzel in Großbuchstaben → Rauschen
+  if (/\b(hundred|thousand)\b/i.test(f) && f.split(/\s+/).length >= 3) return true; // Seitenzahl in Worten
   if (/^[\d\s.,:;·\-–]+$/.test(g) || /^[\d\s.,:;·\-–]+$/.test(f)) return true;
   if (/^(unit|unité|station|volet|lesson|leçon|chapter|chapitre|module|part|teil|seite|page|words|vocabulaire|wortschatz|vokabeln)\b/i.test(f)) return true;
   if (f.split(/\s+/).length > 6 || g.split(/\s+/).length > 8) return true;
   return false;
+}
+
+// Eine Tabelle (bereits begradigt analysiert) lesen: Spalten einzeln, Lücken nachlesen, Wörter zuordnen
+async function readTableRows(canvas, tbl, worker, isCancelled) {
+  // Jede Spalte einzeln lesen (einfacheres Layout für die Texterkennung), Wörter danach per Linien zuordnen
+  const words = [];
+  const edges = [0, ...tbl.cuts, canvas.width];
+  await worker.setParameters({ tessedit_pageseg_mode: '4' });
+  try {
+    for (let c = 0; c < edges.length - 1; c++) {
+      const x0 = Math.max(0, edges[c] - 12), x1 = Math.min(canvas.width, edges[c + 1] + 12);
+      const strip = document.createElement('canvas');
+      strip.width = x1 - x0; strip.height = canvas.height;
+      strip.getContext('2d').drawImage(tbl.straight || canvas, x0, 0, strip.width, strip.height, 0, 0, strip.width, strip.height);
+      const s0 = $('#pstatus');
+      if (s0) s0.textContent = `Spalte ${c + 1} von ${edges.length - 1} wird gelesen …`;
+      const { data } = await worker.recognize(strip, {}, { blocks: true });
+      if (isCancelled()) return null;
+      for (const b of data.blocks || []) for (const pg of b.paragraphs || []) for (const ln of pg.lines || []) for (const w of ln.words || []) {
+        words.push({ ...w, bbox: { x0: w.bbox.x0 + x0, x1: w.bbox.x1 + x0, y0: w.bbox.y0, y1: w.bbox.y1 } });
+      }
+    }
+  } finally {
+    await worker.setParameters({ tessedit_pageseg_mode: '6' }); // Standard von tesseract.js
+  }
+  // Zweiter Durchgang: leere Zellen in Zeilen, in denen sonst etwas steht, einzeln und vergrößert lesen
+  if (tbl.targets) {
+    const T = tbl.targets, nC = edges.length - 1;
+    const rowOf = (w) => T.filter((t) => t < (w.bbox.y0 + w.bbox.y1) / 2).length;
+    const colOf = (w) => tbl.cuts.filter((c) => c < w.bbox.x0 + (w.bbox.x1 - w.bbox.x0) * 0.3).length;
+    const filled = new Set();
+    for (const w of words) if (w.confidence >= 35 && /\p{L}{2}/u.test(w.text)) filled.add(rowOf(w) * 10 + colOf(w));
+    const rowsWithText = [...new Set([...filled].map((k) => Math.floor(k / 10)))].filter((r) => r >= 1 && r < T.length);
+    const todo = [];
+    for (const r of rowsWithText) for (let c = 0; c < nC; c++) if (!filled.has(r * 10 + c)) todo.push([r, c]);
+    const s2 = $('#pstatus');
+    if (s2 && todo.length) s2.textContent = 'Lücken werden nachgelesen …';
+    for (const [r, c] of todo.slice(0, 20)) {
+      const y0 = Math.max(0, Math.floor(T[r - 1] - 4)), y1 = Math.min(canvas.height, Math.ceil(T[r] + 4));
+      const x0 = Math.max(0, edges[c] - 8), x1 = Math.min(canvas.width, edges[c + 1] + 8);
+      if (y1 - y0 < 12 || x1 - x0 < 12) continue;
+      const z = 2, cell = document.createElement('canvas');
+      cell.width = (x1 - x0) * z; cell.height = (y1 - y0) * z;
+      const cctx = cell.getContext('2d');
+      cctx.imageSmoothingQuality = 'high';
+      cctx.drawImage(tbl.straight, x0, y0, x1 - x0, y1 - y0, 0, 0, cell.width, cell.height);
+      const { data } = await worker.recognize(cell, {}, { blocks: true });
+      if (isCancelled()) return null;
+      for (const b of data.blocks || []) for (const pg of b.paragraphs || []) for (const ln of pg.lines || []) for (const w of ln.words || []) {
+        const bb = { x0: x0 + w.bbox.x0 / z, x1: x0 + w.bbox.x1 / z, y0: y0 + w.bbox.y0 / z, y1: y0 + w.bbox.y1 / z };
+        const cy = (bb.y0 + bb.y1) / 2;
+        if (cy <= T[r - 1] || cy >= T[r]) continue; // nur Wörter, die wirklich in dieser Zeile liegen
+        words.push({ ...w, bbox: bb });
+      }
+    }
+  }
+  return tableRows({ blocks: [{ paragraphs: [{ lines: [{ words }] }] }] }, tbl) || [];
+}
+
+// Mehrzeilige Anzeige langer Einträge: Feld wächst mit dem Text; Enter springt ins nächste Feld statt umzubrechen
+function autoGrow(el) {
+  el.style.height = 'auto';
+  el.style.height = el.scrollHeight + 2 + 'px';
+  if (!el.dataset.enterBound) {
+    el.dataset.enterBound = '1';
+    el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      const all = $$('textarea.wrapfield'), i = all.indexOf(el);
+      if (all[i + 1]) all[i + 1].focus(); else el.blur();
+    });
+  }
+}
+
+/* ---------- Fotoprüfung ---------- */
+// Grenzwerte aus Tests mit echten Buchfotos: Schärfe < 200 (Laplace-Varianz, 1000 px) → deutlich weniger erkannt;
+// Helligkeit < 80 oder Kontrast < 18 → zu dunkel; Linien-Schräge > 5 % oder Verzerrung (Spreizung) > 8 % → zu schief.
+async function photoIssues(file, crop, tbl) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const { sx, sy, sw, sh } = cropRect(img, crop);
+    const issues = [];
+    if (Math.max(sw, sh) < 900) issues.push('small');
+    const sc = Math.min(1, 1000 / Math.max(sw, sh));
+    const k = document.createElement('canvas');
+    k.width = Math.max(1, Math.round(sw * sc)); k.height = Math.max(1, Math.round(sh * sc));
+    k.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, k.width, k.height);
+    const W = k.width, H = k.height, d = k.getContext('2d').getImageData(0, 0, W, H).data;
+    const v = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) v[i] = Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
+    let s1 = 0, s2 = 0, b1 = 0, b2 = 0, n = 0;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x, lap = 4 * v[i] - v[i - 1] - v[i + 1] - v[i - W] - v[i + W];
+      s1 += lap; s2 += lap * lap; b1 += v[i]; b2 += v[i] * v[i]; n++;
+    }
+    const sharp = s2 / n - (s1 / n) ** 2, mean = b1 / n, contrast = Math.sqrt(Math.max(0, b2 / n - mean * mean));
+    const dark = mean < 80 || contrast < 18;
+    if (dark) issues.push('dark');
+    else if (sharp < 200) issues.push('blur'); // bei Dunkelheit sinkt die gemessene Schärfe ohnehin – dann nur „zu dunkel“
+    if (tbl && tbl.lines) {
+      const slopes = tbl.lines.filter((l) => l.x1 - l.x0 > tbl.W * 0.5).map((l) => (l.yAt.at(-1) - l.yAt[0]) / tbl.W);
+      if (slopes.length >= 3) {
+        const maxS = Math.max(...slopes.map(Math.abs)), spread = Math.max(...slopes) - Math.min(...slopes);
+        if (maxS > 0.05 || spread > 0.08) issues.push('skew');
+      }
+    }
+    return issues;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+const PHOTO_TIPS_TEXT = {
+  blur: ['📷 Das Foto ist unscharf oder verwackelt.', 'Handy ruhig halten und kurz warten, bis das Bild scharf ist. Tippe zum Scharfstellen auf die Seite.'],
+  dark: ['🌙 Das Foto ist zu dunkel.', 'Mehr Licht – zum Beispiel ans Fenster oder unter eine Lampe. Nicht im eigenen Schatten fotografieren.'],
+  skew: ['📐 Die Seite ist zu schief fotografiert.', 'Handy genau parallel über die Seite halten, nicht schräg. Buch flach drücken und nur eine Seite aufs Foto.'],
+  small: ['🔍 Das Foto ist zu klein.', 'Näher rangehen, sodass die Vokabeln das ganze Bild füllen.'],
+};
+function showPhotoWarning(ch, issues) {
+  const st = state;
+  app.innerHTML = `
+    <div class="topbar"><button class="iconbtn" id="back">‹</button><h1>Foto prüfen</h1></div>
+    <div class="card">
+      <div class="center" style="font-size:46px">⚠️</div>
+      <h3 class="center" style="margin:6px 0 14px">Mit diesem Foto klappt das Lesen wahrscheinlich nicht gut</h3>
+      ${issues.map((k) => `<div class="banner yellow" style="margin-top:10px"><div class="grow small"><strong>${PHOTO_TIPS_TEXT[k][0]}</strong><div>${PHOTO_TIPS_TEXT[k][1]}</div></div></div>`).join('')}
+      <button class="btn primary big block" id="newphoto" style="margin-top:18px">📷 Neues Foto</button>
+      <button class="btn ghost block" id="anyway" style="margin-top:8px">Trotzdem lesen</button>
+      <input type="file" id="pfile" accept="image/*" class="hidden">
+    </div>`;
+  $('#back').onclick = () => (st.prevRows ? go('review', { id: ch.id, rows: st.prevRows, pages: st.prevPages }) : go('chapter', { id: ch.id }));
+  $('#newphoto').onclick = () => $('#pfile').click();
+  $('#pfile').onchange = (e) => { const f = e.target.files[0]; if (f) go('crop', { id: ch.id, file: f, prevRows: st.prevRows, prevPages: st.prevPages }); };
+  $('#anyway').onclick = () => { const { view, ...rest } = st; go('scan', { ...rest, force: true }); };
 }
 
 /* ---------- Foto zuschneiden ---------- */
@@ -1278,51 +1488,37 @@ views.scan = async () => {
   try {
     const pageBlob = await compressPhoto(file, crop).catch(() => null);
     const fullCanvas = await prepareImage(file, crop);
-    let canvas = fullCanvas;
-    // Seiten mit Tabellenlinien: Linien finden, Tabelle automatisch zuschneiden und in voller Auflösung lesen
-    let tbl = null;
-    try {
-      tbl = analyzeTable(canvas);
-      const reg = tbl && tableRegion(tbl);
-      if (reg) {
-        const c0 = crop || { x: 0, y: 0, w: 1, h: 1 };
-        const crop2 = { x: c0.x + reg.x0 * c0.w, y: c0.y + reg.y0 * c0.h, w: reg.w * c0.w, h: reg.h * c0.h };
-        const zoomed = await prepareImage(file, crop2);
-        const t2 = analyzeTable(zoomed);
-        if (t2 && t2.lines.length >= 3 && t2.cuts.length >= 1) { canvas = zoomed; tbl = t2; }
-      }
-    } catch (e) { console.warn(e); }
-    const useTable = !!(tbl && tbl.lines.length >= 3 && tbl.cuts.length >= 1);
+    // Seiten mit Tabellenlinien: alle Tabellen der Seite finden und jede einzeln in voller Auflösung lesen
+    let groups = [], tFull = null;
+    try { tFull = analyzeTable(fullCanvas); groups = tFull ? tableGroups(tFull) : []; } catch (e) { console.warn(e); }
+    // Fotoprüfung: bei unscharfen, dunklen oder sehr schiefen Fotos lieber neu fotografieren
+    if (!state.force) {
+      const issues = await photoIssues(file, crop, tFull).catch(() => []);
+      if (cancelled) return;
+      if (issues.length) { URL.revokeObjectURL(preview); return showPhotoWarning(ch, issues); }
+    }
     const worker = await getWorker([LANGS[ch.lang].ocr, 'deu']);
     let rows = null;
-    if (useTable) {
-      // Jede Spalte einzeln lesen (einfacheres Layout für die Texterkennung), Wörter danach per Linien zuordnen
-      const words = [];
-      const edges = [0, ...tbl.cuts, canvas.width];
-      await worker.setParameters({ tessedit_pageseg_mode: '4' });
-      try {
-        for (let c = 0; c < edges.length - 1; c++) {
-          const x0 = Math.max(0, edges[c] - 12), x1 = Math.min(canvas.width, edges[c + 1] + 12);
-          const strip = document.createElement('canvas');
-          strip.width = x1 - x0; strip.height = canvas.height;
-          strip.getContext('2d').drawImage(tbl.straight || canvas, x0, 0, strip.width, strip.height, 0, 0, strip.width, strip.height);
-          const s0 = $('#pstatus');
-          if (s0) s0.textContent = `Spalte ${c + 1} von ${edges.length - 1} wird gelesen …`;
-          const { data } = await worker.recognize(strip, {}, { blocks: true });
-          if (cancelled) return;
-          for (const b of data.blocks || []) for (const pg of b.paragraphs || []) for (const ln of pg.lines || []) for (const w of ln.words || []) {
-            words.push({ ...w, bbox: { x0: w.bbox.x0 + x0, x1: w.bbox.x1 + x0, y0: w.bbox.y0, y1: w.bbox.y1 } });
-          }
-        }
-      } finally {
-        await worker.setParameters({ tessedit_pageseg_mode: '6' }); // Standard von tesseract.js
+    if (groups.length) {
+      rows = [];
+      const c0 = crop || { x: 0, y: 0, w: 1, h: 1 };
+      for (let gi = 0; gi < groups.length; gi++) {
+        const reg = groups[gi];
+        const st = $('#pstatus');
+        if (st) st.textContent = `Tabelle ${gi + 1} von ${groups.length} wird gelesen …`;
+        const zoomed = await prepareImage(file, { x: c0.x + reg.x0 * c0.w, y: c0.y + reg.y0 * c0.h, w: reg.w * c0.w, h: reg.h * c0.h });
+        let t2 = null;
+        try { t2 = analyzeTable(zoomed); } catch (e) { console.warn(e); }
+        if (!t2 || t2.lines.length < 2 || !t2.cuts.length) continue;
+        const r = await readTableRows(zoomed, t2, worker, () => cancelled);
+        if (r === null) return;
+        rows.push(...r);
       }
-      rows = tableRows({ blocks: [{ paragraphs: [{ lines: [{ words }] }] }] }, tbl);
     }
     // Zum Vergleich immer auch klassisch lesen; genommen wird das Ergebnis mit mehr vollständigen Vokabeln
     const complete = (rs) => (rs || []).filter((r) => r[0] && r[1] && !looksLikeJunk(r[0], r[1])).length;
     const s1 = $('#pstatus');
-    if (s1 && useTable) s1.textContent = 'Gegenprobe …';
+    if (s1 && groups.length) s1.textContent = 'Gegenprobe …';
     const { data } = await worker.recognize(fullCanvas, {}, { text: true, blocks: true });
     if (cancelled) return;
     const plainRows = buildRows(linesFromResult(data).filter((l) => l.text || l.conf > 35));
@@ -1332,7 +1528,10 @@ views.scan = async () => {
       toast('Keine Wörter gefunden – probier es mit mehr Licht nochmal');
       return prevRows ? go('review', { id: ch.id, rows: prevRows, pages: prevPages }) : go('chapter', { id: ch.id });
     }
-    go('review', { id: ch.id, rows: [...(prevRows || []), ...rows], pages: [...(prevPages || []), ...(pageBlob ? [pageBlob] : [])] });
+    const withText = rows.filter(([a, b]) => (a || b) && !looksLikeJunk(a || 'x', b || 'x')).length;
+    const completeN = rows.filter(([a, b]) => a && b && !looksLikeJunk(a, b)).length;
+    const weak = withText >= 5 && completeN / withText < 0.6;
+    go('review', { id: ch.id, rows: [...(prevRows || []), ...rows], pages: [...(prevPages || []), ...(pageBlob ? [pageBlob] : [])], weak });
   } catch (e) {
     console.error(e);
     if (cancelled) return;
@@ -1356,14 +1555,17 @@ views.review = () => {
   const draw = () => {
     app.innerHTML = `
       <div class="topbar"><button class="iconbtn" id="back">‹</button><h1>Stimmt alles?</h1></div>
+      ${state.weak ? `<div class="banner" style="margin-top:0;margin-bottom:10px;background:var(--bad-soft)"><span class="ico">📷</span><div class="grow small"><strong>Viele Zeilen wurden nicht richtig erkannt.</strong> Am besten nochmal fotografieren: Handy gerade über die Seite halten, Buch flach, gutes Licht.
+        <div style="margin-top:8px"><button class="btn primary" id="rephoto" style="min-height:44px">📷 Neues Foto</button></div></div></div>
+        <input type="file" id="refile" accept="image/*" class="hidden">` : ''}
       <div class="banner yellow" style="margin-top:0;margin-bottom:14px"><span class="ico">🧐</span><div class="small">Vergleiche mit deinem Foto und verbessere Fehler (z. B. fehlende ä, ö, ü). <strong>Gelbe Felder</strong> genau ansehen – dort war die Erkennung unsicher. Nur Zeilen mit Haken werden gespeichert.</div></div>
       ${pageUrls.length ? `<div class="pagestrip">${pageUrls.map((u, i) => `<img src="${u}" alt="Foto ${i + 1}" data-big="${i}">`).join('')}<span class="muted tiny">Foto antippen = groß. Es wird nach dem Speichern gelöscht.</span></div>` : ''}
       <div class="row tiny muted" style="margin:0 4px 8px 46px;font-weight:800"><span class="grow">oben: ${L.flag} ${L.name} · unten: 🇩🇪 Deutsch</span></div>
       <div id="rows">${rows.map((r, i) => `<div class="revrow ${r.on ? '' : 'off'}" data-i="${i}">
           <input type="checkbox" ${r.on ? 'checked' : ''} aria-label="Übernehmen">
           <div class="inputs">
-            <input type="text" data-k="f" class="${r.on && r.uf ? 'unsure' : ''}" value="${esc(r.f)}" placeholder="${L.flag} ${L.name}" autocapitalize="off" autocorrect="off" spellcheck="false">
-            <input type="text" data-k="g" class="${r.on && r.ug ? 'unsure' : ''}" value="${esc(r.g)}" placeholder="🇩🇪 Deutsch" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <textarea rows="1" data-k="f" class="wrapfield ${r.on && r.uf ? 'unsure' : ''}" placeholder="${L.flag} ${L.name}" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">${esc(r.f)}</textarea>
+            <textarea rows="1" data-k="g" class="wrapfield ${r.on && r.ug ? 'unsure' : ''}" placeholder="🇩🇪 Deutsch" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">${esc(r.g)}</textarea>
             ${r.ex ? `<div class="tiny muted">📝 Beispielsatz: ${esc(r.ex)} <button type="button" class="linkbtn" data-noex>entfernen</button></div>` : ''}
           </div>
           <button class="del" data-del aria-label="Zeile entfernen">✕</button>
@@ -1377,15 +1579,22 @@ views.review = () => {
       <div class="sticky-bottom"><button class="btn primary big block" id="save">${count()} Vokabeln speichern</button></div>`;
     $('#back').onclick = async () => { if (await confirmDlg('Abbrechen?', 'Die erkannten Wörter werden nicht gespeichert.', 'Ja, abbrechen')) { pageUrls.forEach((u) => URL.revokeObjectURL(u)); go('chapter', { id: ch.id }); } };
     $('#swap').onclick = () => { rows.forEach((r) => ([r.f, r.g] = [r.g, r.f])); draw(); };
-    $('#addrow').onclick = () => { rows.push({ f: '', g: '', on: true }); draw(); $$('.revrow').pop().querySelector('input[type=text]').focus(); };
+    $('#addrow').onclick = () => { rows.push({ f: '', g: '', on: true }); draw(); $$('.revrow').pop().querySelector('[data-k]').focus(); };
     $('#more').onclick = () => $('#file').click();
+    if ($('#rephoto')) {
+      $('#rephoto').onclick = () => $('#refile').click();
+      $('#refile').onchange = (e) => { const f = e.target.files[0]; if (f) { pageUrls.forEach((u) => URL.revokeObjectURL(u)); go('crop', { id: ch.id, file: f }); } };
+    }
     $('#file').onchange = (e) => { const f = e.target.files[0]; if (f) go('crop', { id: ch.id, file: f, prevRows: asArrays(), prevPages: pages }); };
     $$('[data-big]').forEach((im) => (im.onclick = () => showImage(pageUrls[+im.dataset.big])));
     $$('.revrow').forEach((el) => {
       const r = rows[+el.dataset.i];
       const cb = el.querySelector('input[type=checkbox]');
       cb.onchange = () => { r.on = cb.checked; el.classList.toggle('off', !r.on); upd(); };
-      el.querySelectorAll('input[type=text]').forEach((inp) => (inp.oninput = () => {
+      el.querySelectorAll('[data-k]').forEach((inp) => autoGrow(inp));
+      el.querySelectorAll('[data-k]').forEach((inp) => (inp.oninput = () => {
+        if (/\n/.test(inp.value)) inp.value = inp.value.replace(/\s*\n+\s*/g, ' '); // Vokabeln bleiben einzeilig, Umbruch nur optisch
+        autoGrow(inp);
         r[inp.dataset.k] = inp.value;
         r['u' + inp.dataset.k] = false;
         inp.classList.remove('unsure');
@@ -1907,6 +2116,7 @@ views.me = () => {
     </div>
     <h2>👨‍👩‍👧 Für Eltern</h2>
     <div class="card"><p class="small muted">WhatsApp-Bericht einrichten (mit PIN geschützt).</p><button class="btn purple-soft block" id="parent">🔒 Elternbereich</button></div>
+    ${privacySection()}
     <h2>💡 So lernst du mit der App</h2>
     <div class="card small">
       <p><strong>1. Kennenlernen:</strong> Ein neues Wort siehst du zuerst mit Übersetzung und Aussprache. Sprich es laut nach – das hilft beim Merken.</p>
@@ -1916,7 +2126,9 @@ views.me = () => {
       <p>Hast du einen Testtermin eingetragen, plant die App so, dass jedes Wort vor dem Test oft genug drankommt – spätestens am Tag davor nochmal alle.</p>
       <p style="margin:0">Am besten jeden Tag 10 Minuten – dann bleiben die Wörter für immer im Kopf. 🧠</p>
     </div>
-    <p class="muted tiny center" style="margin-top:24px">Version ${APP_VERSION}${IS_TEST ? ' (Test)' : ''} · Texterkennung: Tesseract (Apache-2.0) · Schrift: Nunito (OFL) · alles läuft offline auf dem Gerät</p>`;
+    <div class="center" style="margin-top:24px"><button class="btn" id="checkupdate">🔄 Nach Updates suchen</button></div>
+    <p class="muted tiny center" style="margin-top:12px">Version ${APP_VERSION}${IS_TEST ? ' (Test)' : ''} · läuft unter ${esc(location.host + location.pathname)}</p>
+    <p class="muted tiny center">Texterkennung: Tesseract (Apache-2.0) · Schrift: Nunito (OFL) · alles läuft offline auf dem Gerät</p>`;
   $('#back').onclick = () => go('home');
   $('#editprof').onclick = editProfile;
   $$('[data-set]').forEach((segEl) => $$('button', segEl).forEach((b) => (b.onclick = () => {
@@ -1927,6 +2139,7 @@ views.me = () => {
     if (key === 'sound' && st.sound) sound(true);
   })));
   $('#export').onclick = exportData;
+  $('#checkupdate').onclick = forceUpdate;
   $('#ttstest').onclick = () => { const o = $('#ttsout'); o.classList.remove('hidden'); speechTest(o); };
   $('#import').onclick = () => $('#impfile').click();
   $('#impfile').onchange = (e) => e.target.files[0] && importFile(e.target.files[0]);
@@ -2066,6 +2279,7 @@ function importPack(pack) {
     }
     if (ex && !c.example) { c.example = String(ex); c.exampleDe = exDe ? String(exDe) : ''; sentences++; }
   });
+  if (pack.testDate && !ch.testDate && pack.testDate >= dayKey()) ch.testDate = pack.testDate;
   save();
   return { created, added, sentences, chapter: ch };
 }
@@ -2230,6 +2444,81 @@ views.examResult = () => {
     a.textContent = '✓ Bericht geöffnet';
   }));
 };
+
+/* ---------- Kapitel per Nachricht senden / einfügen ----------
+   Das Kapitel wird als kurzer Text-Code verschickt (komprimiert, Base64). Kein Server: die Nachricht geht
+   z. B. per WhatsApp an das Kind, das sie kopiert und in der App einfügt. Erneutes Senden ergänzt nur neue Wörter. */
+const b64url = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64url = (t) => { const s = atob(t.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((t.length + 3) % 4)); return Uint8Array.from(s, (c) => c.charCodeAt(0)); };
+async function encodeChapterCode(pack) {
+  const json = JSON.stringify(pack);
+  if (typeof CompressionStream === 'function') {
+    try {
+      const out = new Uint8Array(await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+      return 'VT1:' + b64url(out);
+    } catch (e) { /* ohne Komprimierung weiter */ }
+  }
+  return 'VT0:' + b64url(new TextEncoder().encode(json));
+}
+async function decodeChapterCode(text) {
+  const i = text.search(/VT[01]:/);
+  if (i < 0) throw new Error('nocode');
+  const kind = text[i + 2], code = (text.slice(i + 4).replace(/\s+/g, '').match(/^[A-Za-z0-9_-]+/) || [''])[0];
+  const bytes = unb64url(code);
+  const json = kind === '1'
+    ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()
+    : new TextDecoder().decode(bytes);
+  const pack = JSON.parse(json);
+  if (pack.type !== 'vokabel-kapitel') throw new Error('format');
+  return pack;
+}
+function chapterPack(ch) {
+  return {
+    type: 'vokabel-kapitel', id: ch.source || 'k-' + ch.id, name: ch.name, lang: ch.lang,
+    ...(ch.testDate && ch.testDate >= dayKey() ? { testDate: ch.testDate } : {}),
+    cards: cardsOf(ch.id).map((c) => (c.example ? [c.foreign, c.german, c.example, c.exampleDe || ''] : [c.foreign, c.german])),
+  };
+}
+async function sendChapter(ch) {
+  const pack = chapterPack(ch);
+  if (!pack.cards.length) return toast('Das Kapitel hat noch keine Vokabeln');
+  const code = await encodeChapterCode(pack);
+  const t = pack.testDate ? ` · Test am ${fmtDate(keyToTime(pack.testDate), { day: '2-digit', month: '2-digit' })}` : '';
+  const text = `📚 Vokabeln: „${ch.name}“ (${LANGS[ch.lang].flag} ${plural(pack.cards.length, 'Vokabel', 'Vokabeln')}${t})\n`
+    + `So geht's: Diese Nachricht lange drücken → Kopieren → im Vokabeltrainer „📥 Kapitel einfügen“ tippen.\n\n${code}`;
+  try {
+    if (navigator.share) { await navigator.share({ text }); return; }
+  } catch (e) { if (e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); toast('Kopiert – jetzt in WhatsApp einfügen und senden'); return; } catch (e) { /* weiter */ }
+  dialog(`<h3>Kapitel senden</h3><p class="small muted">Diesen Text kopieren und per WhatsApp schicken:</p>
+    <textarea readonly style="min-height:200px">${esc(text)}</textarea>
+    <div class="actions"><button class="btn primary" value="ok">Fertig</button></div>`);
+}
+async function pasteChapterDialog() {
+  const p = dialog(`<h3>📥 Kapitel einfügen</h3>
+    <p class="small muted">Nachricht in WhatsApp lange drücken → <strong>Kopieren</strong>. Dann hier einfügen:</p>
+    <button type="button" class="btn teal block" id="pc-clip">📋 Aus der Zwischenablage einfügen</button>
+    <textarea id="pc-text" placeholder="… oder hier einfügen (lange drücken → Einsetzen)" style="min-height:120px;margin-top:10px"></textarea>
+    <div class="actions"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">Weiter</button></div>`,
+  (form) => { if (!$('#pc-text', form).value.trim()) { toast('Bitte zuerst die Nachricht einfügen'); return false; } });
+  $('#pc-clip').onclick = async () => {
+    try { const t = await navigator.clipboard.readText(); if (t) { $('#pc-text').value = t; return; } } catch (e) { /* nicht erlaubt */ }
+    toast('Bitte lange ins Feld drücken und „Einsetzen“ wählen');
+    $('#pc-text').focus();
+  };
+  if ((await p) !== 'ok') return;
+  let pack;
+  try { pack = await decodeChapterCode($('#pc-text').value); } catch (e) { return toast('In diesem Text ist kein Kapitel-Code – bitte die ganze Nachricht kopieren'); }
+  const exists = db.chapters.find((c) => c.source === pack.id);
+  const ok = await dialog(`<h3>${LANGS[pack.lang].flag} ${esc(pack.name)}</h3>
+    <p>${plural(pack.cards.length, 'Vokabel', 'Vokabeln')}${pack.testDate ? ` · 📅 Test am ${fmtDate(keyToTime(pack.testDate), { weekday: 'short', day: '2-digit', month: '2-digit' })}` : ''}</p>
+    <p class="muted small">${exists ? 'Das Kapitel hast du schon – es werden nur neue Vokabeln ergänzt. Dein Lernstand bleibt erhalten.' : 'Das Kapitel wird neu angelegt.'}</p>
+    <div class="actions"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">Übernehmen</button></div>`);
+  if (ok !== 'ok') return;
+  const r = importPack(pack);
+  toast(r.created ? `🎉 „${pack.name}“ mit ${plural(r.added, 'Vokabel', 'Vokabeln')} übernommen` : r.added ? `${plural(r.added, 'neue Vokabel', 'neue Vokabeln')} ergänzt` : 'Schon alles da ✓');
+  go('chapter', { id: r.chapter.id });
+}
 
 /* ---------- Kapitel teilen ---------- */
 async function shareChapter(ch) {
@@ -2680,9 +2969,56 @@ function verbTile() {
     <div class="muted small">${act.length ? `${act.length} ausgewählt · ${act.filter((v) => verbState(v.inf).box >= 4).length} sicher` : 'go – went – gone · Englisch'}</div></div><span class="chev">›</span></button></div>`;
 }
 
+// Offline-Speicher dieser App leeren und neu laden (Vokabeln bleiben erhalten – sie liegen nicht im Cache)
+async function forceUpdate() {
+  if (!navigator.onLine) return toast('Bitte zuerst mit dem Internet verbinden');
+  toast('Suche nach Updates …');
+  try {
+    const scope = new URL('./', location.href).pathname;
+    const regs = navigator.serviceWorker ? await navigator.serviceWorker.getRegistrations() : [];
+    for (const r of regs) if (new URL(r.scope).pathname === scope) await r.unregister();
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k.startsWith(scope) && !k.slice(scope.length).includes('/')).map((k) => caches.delete(k)));
+  } catch (e) { /* trotzdem neu laden */ }
+  setTimeout(() => location.reload(), 400);
+}
+
+// Beim Einrichten (Tipp auf „Los geht's!“, passiert pro Installation einmal): ein anonymes Signal „App wurde eingerichtet“.
+// Bewusst OHNE Merker auf dem Gerät (nichts wird für den Zähler gespeichert oder ausgelesen), ohne Namen, ohne Cookies.
+function countFirstStart() {
+  if (!COUNTER_CODE) return;
+  const img = new Image();
+  img.referrerPolicy = 'no-referrer';
+  img.src = `https://${COUNTER_CODE}.goatcounter.com/count?p=${encodeURIComponent(IS_TEST ? '/erster-start-test' : '/erster-start')}&r=${Math.random().toString(36).slice(2)}`;
+}
+
+function privacySection() {
+  return `<h2>ℹ️ Datenschutz & Impressum</h2>
+    <div class="card small">
+      <details><summary style="font-weight:800;cursor:pointer">Was passiert mit meinen Daten?</summary>
+        <ul style="padding-left:20px;margin:10px 0 0">
+          <li><strong>Alles bleibt auf diesem Gerät:</strong> Vokabeln, Lernstand, Name und Einstellungen. Es gibt kein Konto und keinen Server.</li>
+          <li><strong>Fotos</strong> werden nur auf dem Gerät gelesen und nach dem Speichern sofort verworfen.</li>
+          <li><strong>Vorlesen</strong> nutzt die Sprachausgabe des Geräts.</li>
+          <li><strong>Bereitstellung:</strong> Die App wird über GitHub Pages (GitHub Inc.) geladen. Dabei verarbeitet GitHub technisch notwendige Daten wie die IP-Adresse – wie bei jeder Webseite.</li>
+          <li><strong>WhatsApp-Bericht, Sicherung, Kapitel teilen:</strong> nur, wenn du selbst tippst – dann an WhatsApp bzw. dorthin, wo du die Datei ablegst.</li>
+          ${COUNTER_CODE ? `<li><strong>Zähler:</strong> Beim Einrichten der App wird einmal ein anonymer Seitenaufruf an GoatCounter gesendet, um zu zählen, wie oft die App eingerichtet wurde. Ohne Namen, ohne Inhalte, ohne Cookies; auf dem Gerät wird dafür nichts gespeichert.</li>` : ''}
+          <li>Keine Werbung, keine Analyse-Werkzeuge, keine KI-Dienste.</li>
+        </ul>
+      </details>
+      ${IMPRINT ? `<details style="margin-top:10px"><summary style="font-weight:800;cursor:pointer">Impressum</summary>
+        <p style="margin:10px 0 0">${esc(IMPRINT.name)}<br>${esc(IMPRINT.address)}${IMPRINT.email ? `<br>${esc(IMPRINT.email)}` : ''}</p>
+        <p class="muted tiny">Privates, nicht-kommerzielles Projekt.</p></details>` : ''}
+    </div>`;
+}
+
 /* ---------- Start ---------- */
 try { indexedDB.deleteDatabase('vokabeltrainer-fotos'); } catch (e) { /* nicht vorhanden */ }
 render();
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+    reg.update().catch(() => {});
+    // Beim Zurückholen der App aus dem Hintergrund nach Updates schauen
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {});
 }
