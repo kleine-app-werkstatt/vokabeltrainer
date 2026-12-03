@@ -17,7 +17,7 @@ const IMPRINT = null;
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '02.12.2026 f'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '03.12.2026 a'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -1319,6 +1319,21 @@ async function readTableRows(canvas, tbl, worker, isCancelled) {
   return tableRows({ blocks: [{ paragraphs: [{ lines: [{ words }] }] }] }, tbl) || [];
 }
 
+// Mehrzeilige Anzeige langer Einträge: Feld wächst mit dem Text; Enter springt ins nächste Feld statt umzubrechen
+function autoGrow(el) {
+  el.style.height = 'auto';
+  el.style.height = el.scrollHeight + 2 + 'px';
+  if (!el.dataset.enterBound) {
+    el.dataset.enterBound = '1';
+    el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      const all = $$('textarea.wrapfield'), i = all.indexOf(el);
+      if (all[i + 1]) all[i + 1].focus(); else el.blur();
+    });
+  }
+}
+
 /* ---------- Fotoprüfung ---------- */
 // Grenzwerte aus Tests mit echten Buchfotos: Schärfe < 200 (Laplace-Varianz, 1000 px) → deutlich weniger erkannt;
 // Helligkeit < 80 oder Kontrast < 18 → zu dunkel; Linien-Schräge > 5 % oder Verzerrung (Spreizung) > 8 % → zu schief.
@@ -1539,8 +1554,8 @@ views.review = () => {
       <div id="rows">${rows.map((r, i) => `<div class="revrow ${r.on ? '' : 'off'}" data-i="${i}">
           <input type="checkbox" ${r.on ? 'checked' : ''} aria-label="Übernehmen">
           <div class="inputs">
-            <input type="text" data-k="f" class="${r.on && r.uf ? 'unsure' : ''}" value="${esc(r.f)}" placeholder="${L.flag} ${L.name}" autocapitalize="off" autocorrect="off" spellcheck="false">
-            <input type="text" data-k="g" class="${r.on && r.ug ? 'unsure' : ''}" value="${esc(r.g)}" placeholder="🇩🇪 Deutsch" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <textarea rows="1" data-k="f" class="wrapfield ${r.on && r.uf ? 'unsure' : ''}" placeholder="${L.flag} ${L.name}" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">${esc(r.f)}</textarea>
+            <textarea rows="1" data-k="g" class="wrapfield ${r.on && r.ug ? 'unsure' : ''}" placeholder="🇩🇪 Deutsch" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">${esc(r.g)}</textarea>
             ${r.ex ? `<div class="tiny muted">📝 Beispielsatz: ${esc(r.ex)} <button type="button" class="linkbtn" data-noex>entfernen</button></div>` : ''}
           </div>
           <button class="del" data-del aria-label="Zeile entfernen">✕</button>
@@ -1554,7 +1569,7 @@ views.review = () => {
       <div class="sticky-bottom"><button class="btn primary big block" id="save">${count()} Vokabeln speichern</button></div>`;
     $('#back').onclick = async () => { if (await confirmDlg('Abbrechen?', 'Die erkannten Wörter werden nicht gespeichert.', 'Ja, abbrechen')) { pageUrls.forEach((u) => URL.revokeObjectURL(u)); go('chapter', { id: ch.id }); } };
     $('#swap').onclick = () => { rows.forEach((r) => ([r.f, r.g] = [r.g, r.f])); draw(); };
-    $('#addrow').onclick = () => { rows.push({ f: '', g: '', on: true }); draw(); $$('.revrow').pop().querySelector('input[type=text]').focus(); };
+    $('#addrow').onclick = () => { rows.push({ f: '', g: '', on: true }); draw(); $$('.revrow').pop().querySelector('[data-k]').focus(); };
     $('#more').onclick = () => $('#file').click();
     if ($('#rephoto')) {
       $('#rephoto').onclick = () => $('#refile').click();
@@ -1566,7 +1581,10 @@ views.review = () => {
       const r = rows[+el.dataset.i];
       const cb = el.querySelector('input[type=checkbox]');
       cb.onchange = () => { r.on = cb.checked; el.classList.toggle('off', !r.on); upd(); };
-      el.querySelectorAll('input[type=text]').forEach((inp) => (inp.oninput = () => {
+      el.querySelectorAll('[data-k]').forEach((inp) => autoGrow(inp));
+      el.querySelectorAll('[data-k]').forEach((inp) => (inp.oninput = () => {
+        if (/\n/.test(inp.value)) inp.value = inp.value.replace(/\s*\n+\s*/g, ' '); // Vokabeln bleiben einzeilig, Umbruch nur optisch
+        autoGrow(inp);
         r[inp.dataset.k] = inp.value;
         r['u' + inp.dataset.k] = false;
         inp.classList.remove('unsure');
