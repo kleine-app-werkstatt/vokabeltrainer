@@ -17,7 +17,7 @@ const IMPRINT = null;
 // Testversion liegt unter /test/ und hat eigene, getrennte Daten
 const IS_TEST = /\/test\//.test(location.pathname);
 const STORE_KEY = 'vokabeltrainer.v1' + (IS_TEST ? '.test' : '');
-const APP_VERSION = '03.12.2026 c'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
+const APP_VERSION = '03.12.2026 d'; // bei jeder Änderung anpassen (sichtbar unter „Mein Bereich“)
 if (IS_TEST) document.documentElement.classList.add('is-test');
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Abfrage je Fach (0 = neu)
@@ -2468,6 +2468,12 @@ async function decodeChapterCode(text) {
     ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()
     : new TextDecoder().decode(bytes);
   const pack = JSON.parse(json);
+  if (pack.type === 'vokabel-paket') {
+    // Paket = mehrere Kapitel in einem Code (z. B. eine ganze Unit mit Stationen und Boxen)
+    if (!Array.isArray(pack.chapters) || !pack.chapters.length) throw new Error('format');
+    pack.chapters.forEach((c) => { if (!LANGS[c.lang] || !Array.isArray(c.cards)) throw new Error('format'); });
+    return pack;
+  }
   if (pack.type !== 'vokabel-kapitel') throw new Error('format');
   return pack;
 }
@@ -2508,6 +2514,7 @@ async function pasteChapterDialog() {
   if ((await p) !== 'ok') return;
   let pack;
   try { pack = await decodeChapterCode($('#pc-text').value); } catch (e) { return toast('In diesem Text ist kein Kapitel-Code – bitte die ganze Nachricht kopieren'); }
+  if (pack.type === 'vokabel-paket') return importPaketDialog(pack);
   const exists = db.chapters.find((c) => c.source === pack.id);
   const ok = await dialog(`<h3>${LANGS[pack.lang].flag} ${esc(pack.name)}</h3>
     <p>${plural(pack.cards.length, 'Vokabel', 'Vokabeln')}${pack.testDate ? ` · 📅 Test am ${fmtDate(keyToTime(pack.testDate), { weekday: 'short', day: '2-digit', month: '2-digit' })}` : ''}</p>
@@ -2517,6 +2524,21 @@ async function pasteChapterDialog() {
   const r = importPack(pack);
   toast(r.created ? `🎉 „${pack.name}“ mit ${plural(r.added, 'Vokabel', 'Vokabeln')} übernommen` : r.added ? `${plural(r.added, 'neue Vokabel', 'neue Vokabeln')} ergänzt` : 'Schon alles da ✓');
   go('chapter', { id: r.chapter.id });
+}
+
+async function importPaketDialog(pkg) {
+  const total = pkg.chapters.reduce((n, c) => n + c.cards.length, 0);
+  const known = pkg.chapters.filter((c) => db.chapters.some((x) => x.source === c.id)).length;
+  const ok = await dialog(`<h3>📦 ${esc(pkg.name || 'Kapitel-Paket')}</h3>
+    <p>${plural(pkg.chapters.length, 'Kapitel', 'Kapitel')} · ${plural(total, 'Vokabel', 'Vokabeln')}</p>
+    <ul class="small" style="margin:6px 0 0 18px;max-height:220px;overflow:auto;outline:none">${pkg.chapters.map((c) => `<li>${LANGS[c.lang].flag} ${esc(c.name)} <span class="muted">(${c.cards.length})</span></li>`).join('')}</ul>
+    <p class="muted small" style="margin-top:8px">${known ? 'Vorhandene Kapitel werden nur um neue Vokabeln ergänzt – der Lernstand bleibt erhalten.' : 'Die Kapitel werden neu angelegt.'}</p>
+    <div class="actions"><button class="btn ghost" value="cancel">Abbrechen</button><button class="btn primary" value="ok">Übernehmen</button></div>`);
+  if (ok !== 'ok') return;
+  let created = 0, added = 0;
+  pkg.chapters.forEach((c) => { const r = importPack({ ...c, type: 'vokabel-kapitel' }); if (r.created) created++; added += r.added; });
+  toast(added ? `🎉 ${plural(added, 'Vokabel', 'Vokabeln')} in ${plural(pkg.chapters.length, 'Kapitel', 'Kapiteln')} übernommen` : 'Schon alles da ✓');
+  go('home');
 }
 
 /* ---------- Kapitel teilen ---------- */
